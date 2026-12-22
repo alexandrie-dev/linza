@@ -1,5 +1,5 @@
 """Наблюдаемые шаги сценария. Текстовое условие не вычисляется."""
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from .model import LinzaError
 
@@ -68,7 +68,7 @@ def check_flow(flow, ports, bind, fail):
         fail(flow, f"не все пути {flow.name} завершаются return")
 
 
-def _compile(flow):
+def _compile(flow, outcomes=None):
     """Начальное замыкание, видимые переходы и шаг из замкнутого множества."""
     # Номера строк служат состояниями. 0 — выход. Переход без события
     # открывает все возможные ветви до следующего наблюдаемого шага.
@@ -79,7 +79,10 @@ def _compile(flow):
         for node in reversed(nodes):
             line = node.line
             if node.kind == "return":
-                after = 0
+                if outcomes is not None:
+                    outcomes[line] = node.text
+                empty[line].add(0)
+                after = line
             elif node.kind == "each":
                 empty[line].update((after, compile_block(node.children, line)))
                 after = line
@@ -105,20 +108,72 @@ def _compile(flow):
         return frozenset(states)
 
     def advance(states, event):
-        return closure({action[s][1] for s in states if s in action and action[s][0] == event})
+        return closure({action[s][1] for s in states
+                        if s in action and _matches(action[s][0], event)})
 
     start = closure({compile_block(flow.children, 0)})
     return start, action, advance
 
 
-def check_trace(doc, name, events):
-    """Сверить полный журнал вызова с допустимыми путями. Успех или LinzaError."""
+def _matches(expected, actual):
+    # Сравниваем содержимое строк без вызова чужого __eq__.
+    return str.__eq__(expected, actual) is True
+
+
+def _find_flow(doc, name):
     from .semantic import check
 
     check(doc)
-    flow = next((n for n in doc.nodes if n.kind == "flow" and n.name == name), None)
+    flow = next((n for n in doc.nodes if n.kind == "flow" and _matches(n.name, name)), None)
     if flow is None:
         raise LinzaError(doc.path, doc.line, f"не найден flow {name}")
+    return flow
+
+
+def distinguish(left, right, name, *, compare_returns=True):
+    """Сравнить одноимённые flow по множествам исходов или только по порядку.
+
+    Вернуть лексикографически первое среди кратчайших различающих слов.
+    () различает модели уже на пустом журнале. None означает равенство
+    наблюдений на всех конечных журналах. Условия не вычисляются.
+    """
+    labels_l, labels_r = {}, {}
+    start_l, actions_l, advance_l = _compile(_find_flow(left, name), labels_l)
+    start_r, actions_r, advance_r = _compile(_find_flow(right, name), labels_r)
+
+    def enabled(states, actions):
+        return {actions[s][0] for s in states if s in actions}
+
+    def observe(states, labels):
+        if compare_returns:
+            return {labels[s] for s in states if s in labels}
+        return 0 in states
+
+    start = (start_l, start_r)
+    pending = deque([start])
+    parent = {start: None}
+    while pending:
+        pair = pending.popleft()
+        l_states, r_states = pair
+        if observe(l_states, labels_l) != observe(r_states, labels_r):
+            word = []
+            while parent[pair] is not None:
+                pair, event = parent[pair]
+                word.append(event)
+            return tuple(reversed(word))
+        # Остальные буквы ведут обе стороны в общий безвыходный тупик.
+        events = enabled(l_states, actions_l) | enabled(r_states, actions_r)
+        for event in sorted(events):
+            child = (advance_l(l_states, event), advance_r(r_states, event))
+            if child not in parent:
+                parent[child] = (pair, event)
+                pending.append(child)
+    return None
+
+
+def check_trace(doc, name, events):
+    """Сверить полный журнал вызова с допустимыми путями. Успех или LinzaError."""
+    flow = _find_flow(doc, name)
     states, action, advance = _compile(flow)
     count = 0
     for event in events:

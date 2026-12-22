@@ -5,6 +5,9 @@ import json
 from .model import LinzaError
 
 
+_BREAKS = {ord(c): f"\\u{ord(c):04x}" for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"}
+
+
 def _definitions(path):
     try:
         tree = ast.parse(path.read_bytes(), filename=str(path))
@@ -20,12 +23,20 @@ def _definitions(path):
 
 
 def _expression(expr):
-    if not expr.args:
-        return str(expr.value)
-    if len(expr.args) == 1:
-        return f"({expr.op} {_expression(expr.args[0])})"
-    left, right = expr.args
-    return f"({_expression(left)} {expr.op} {_expression(right)})"
+    parts = []
+    pending = [expr]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif not item.args:
+            parts.append(str(item.value))
+        elif len(item.args) == 1:
+            pending.extend((")", item.args[0], f"({item.op} "))
+        else:
+            left, right = item.args
+            pending.extend((")", right, f" {item.op} ", left, "("))
+    return "".join(parts)
 
 
 def _label(node):
@@ -99,4 +110,6 @@ def zoom(doc, depth=1, focus=None):
 
     if depth:
         show(nodes, 1)
-    return "\n".join(lines)
+    # str.splitlines() учитывает также разделители Unicode. Они могут
+    # попасть и в описание JSON, и в имя файла из source.
+    return "\n".join(row.translate(_BREAKS) for row in lines)

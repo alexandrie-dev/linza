@@ -1,11 +1,11 @@
 """Два независимых эталона для конечных журналов flow."""
 from itertools import product
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 from examples.chat.message import send
 from linza import LinzaError, parse, parse_file
-from linza.flow import _compile, check_trace
+from linza.flow import _compile, check_trace, distinguish
 from linza.semantic import check
 from tests.test_flow import CHAT
 
@@ -26,10 +26,13 @@ flow handle "Прервать все пакеты при отказе"
 
 
 def languages(nodes, limit):
-    """Пары языков продолжения и возврата до заданной длины."""
+    """Слова продолжения и пары (слово, метка) возврата до заданной длины."""
     unit = {()}
     def concat(left, right):
         return {x + y for x in left for y in right if len(x) + len(y) <= limit}
+
+    def prefix(left, exits):
+        return {(x + y, label) for x in left for y, label in exits if len(x) + len(y) <= limit}
 
     normal, returned = unit, set()
     for node in nodes:
@@ -38,7 +41,7 @@ def languages(nodes, limit):
         if node.kind == "step" and not node.children:
             n, r = ({(node.name,)} if limit else set()), set()
         elif node.kind == "return":
-            n, r = set(), unit
+            n, r = set(), {((), node.text)}
         else:
             n, r = languages(node.children, limit)
             if node.kind == "if":
@@ -48,10 +51,10 @@ def languages(nodes, limit):
                 star = unit
                 while (larger := star | concat(star, n)) != star:
                     star = larger
-                n, r = star, concat(star, r)
+                n, r = star, prefix(star, r)
             else:
                 assert node.kind == "step"
-        returned |= concat(normal, r)
+        returned |= prefix(normal, r)
         normal = concat(normal, n)
     return normal, returned
 
@@ -63,7 +66,8 @@ class LanguageTests(unittest.TestCase):
             (parse(NESTED), "put stop commit"),
         ):
             flow = next(node for node in doc.nodes if node.kind == "flow")
-            normal, returned = languages(flow.children, 4)
+            normal, pairs = languages(flow.children, 4)
+            returned = {word for word, _ in pairs}
             self.assertFalse(normal)
             for length in range(5):
                 for word in product(alphabet.split(), repeat=length):
@@ -123,3 +127,92 @@ class LanguageTests(unittest.TestCase):
         with self.assertRaisesRegex(LinzaError, "событие 2"):
             check_trace(mutant, "handle", ["stop"])
         check_trace(mutant, "handle", ["stop", "commit"])
+
+    def test_literal_names(self):
+        class Alias(str):
+            def __eq__(self, other):
+                raise AssertionError("вызван чужой __eq__")
+
+        doc = parse_file(CHAT)
+        for event in (ANY, Alias("missing"), b"reject"):
+            with self.subTest(event=event), self.assertRaisesRegex(LinzaError, "событие 1"):
+                check_trace(doc, "send", [event])
+        with self.assertRaisesRegex(LinzaError, "не найден flow"):
+            check_trace(doc, ANY, ["reject"])
+        check_trace(doc, Alias("send"), [Alias("reject")])
+
+    def test_chat_label(self):
+        source = CHAT.read_text(encoding="utf-8")
+        original = parse(source)
+        mutant = parse(source.replace('return "Обрыв"', 'return "Готово"'))
+        self.assertIsNone(distinguish(original, mutant, "send", compare_returns=False))
+        witness = distinguish(original, mutant, "send")
+        self.assertEqual(witness, ("request", "warn"))
+
+        chat = Mock()
+        chat.request.side_effect = ConnectionError
+        self.assertEqual(send("x", chat), "Обрыв")
+        self.assertEqual(tuple(c[0] for c in chat.mock_calls), witness)
+        for model in (original, mutant):
+            check_trace(model, "send", witness)
+
+    def test_silent_cycle(self):
+        # Удаление внешнего each исключает бесконечную цепочку пустых пакетов.
+        lines = NESTED.splitlines()
+        flat = parse("\n".join(lines[:3] + [s[2:] for s in lines[4:-2]] + lines[-2:]))
+        self.assertIsNone(distinguish(parse(NESTED), flat, "handle"))
+        mutant = parse(NESTED.replace('        return "Прервано"\n', ''))
+        self.assertEqual(distinguish(parse(NESTED), mutant, "handle"), ("stop",))
+
+    def test_finite_pairs(self):
+        # Для бесцикловых моделей выписываем все пары (журнал, исход) вручную.
+        header = 'linza 1\nmodule m "M"\nflow f "F"\n'
+        cases = [
+            ('  return "X"', {((), "X")}),
+            ('  if "?"\n    return "X"\n  else\n    return "Y"',
+             {((), "X"), ((), "Y")}),
+            ('  if "?"\n    return "Y"\n  else\n    return "X"',
+             {((), "X"), ((), "Y")}),
+            ('  step a "A"\n  return "X"', {(("a",), "X")}),
+            ('  step b "B"\n  return "X"', {(("b",), "X")}),
+            ('  step a "A"\n  step b "B"\n  return "X"', {(("a", "b"), "X")}),
+            ('  step a "A"\n  step b "B"\n  return "Y"', {(("a", "b"), "Y")}),
+            ('  if "?"\n    return "X"\n  else\n    step a "A"\n  return "Y"',
+             {((), "X"), (("a",), "Y")}),
+        ]
+        for labelled in (False, True):
+            models = [(parse(header + body), {(w, r if labelled else None) for w, r in pairs})
+                      for body, pairs in cases]
+            for (left, x), (right, y) in product(models, repeat=2):
+                expected = min((w for w, _ in x ^ y), key=lambda w: (len(w), w), default=None)
+                self.assertEqual(distinguish(left, right, "f", compare_returns=labelled),
+                                 expected, (labelled, x, y))
+
+    def test_loops_against_tree(self):
+        # Две видимые буквы. С каждой стороны после буквы достижимо
+        # одно фиксированное замыкание либо тупик. Достаточно длины 6.
+        header = 'linza 1\nmodule m "M"\nflow f "F"\n'
+        models = []
+        for loop_a, loop_b, outer, early, label in product((False, True), repeat=5):
+            def step(name, loop):
+                line = f'step {name} "Шаг"'
+                return ['each "Часть"', '  ' + line] if loop else [line]
+
+            body = step("a", loop_a)
+            if early:
+                body += ['if "Стоп"', '  return "X"', 'else']
+            body += [("  " if early else "") + s for s in step("b", loop_b)]
+            if outer:
+                body = ['each "Пакет"'] + ["  " + s for s in body]
+            body += ['return "Y"' if label else 'return "X"']
+            doc = parse(header + "\n".join("  " + s for s in body))
+            normal, pairs = languages(doc.nodes[0].children, 6)
+            self.assertFalse(normal)
+            models.append((doc, pairs))
+        for (left, x), (right, y) in product(models, repeat=2):
+            for labelled in (False, True):
+                mismatch = ({w for w, _ in x ^ y} if labelled else
+                            {w for w, _ in x} ^ {w for w, _ in y})
+                expected = min(mismatch, key=lambda w: (len(w), w), default=None)
+                self.assertEqual(distinguish(left, right, "f", compare_returns=labelled),
+                                 expected, (labelled, x, y))

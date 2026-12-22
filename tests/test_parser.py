@@ -7,6 +7,7 @@ import unittest
 
 from linza import parse, parse_file, LinzaError
 from linza.cli import main
+from linza.codegen import generate
 from linza.layout import layout
 from linza.semantic import check
 from linza.zoom import zoom
@@ -63,6 +64,34 @@ class GrammarTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaisesRegex(LinzaError, r"shop.linza:[45]:"):
                 parse(HEADER + body, "shop.linza")
 
+    def test_physical_lines_and_zoom(self):
+        for char in ("\x85", "\u2028", "\u2029"):
+            title = "Цена" + char + "  return 42"
+            text = HEADER.replace("Цена #1", title) + "  return 0"
+            for ending in ("\n", "\r\n"):
+                doc = parse(text.replace("\n", ending))
+                check(doc)
+                rows = zoom(doc, 2).splitlines()
+                self.assertEqual(len(rows), 3)
+                self.assertIn(f"\\u{ord(char):04x}", rows[1])
+                self.assertEqual(doc.nodes[0].text, title)
+                self.assertIn("return 0 [<input>:4]", rows[2])
+        for pos in (0, 3):
+            lines = text.split("\n")
+            lines[pos] += "\r"
+            with self.assertRaisesRegex(LinzaError, "LF или CRLF") as err:
+                parse("\n".join(lines).replace("\r\n", "\r "))
+            self.assertEqual(err.exception.line, pos + 1)
+
+    def test_json_surrogates(self):
+        template = HEADER + "  return 0"
+        for code in (r"\ud800", r"\udfff"):
+            with self.assertRaisesRegex(LinzaError, "одиночный суррогат") as err:
+                parse(template.replace("Цена", code))
+            self.assertEqual(err.exception.line, 3)
+        pair = parse(template.replace("Цена", r"\ud83d\uded2"))
+        self.assertEqual(pair.nodes[0].text, "🛒 #1")
+
     def test_signature_spaces(self):
         for space in ("\u00a0", "\u2003", "\u2028"):
             header = HEADER.replace("Цена #1", "Цена" + space + "#1")
@@ -97,6 +126,114 @@ class GrammarTests(unittest.TestCase):
                         check(doc)
                 else:
                     check(doc)
+
+    def test_hoist(self):
+        def outcome(body):
+            ns = {}
+            exec(generate(parse(HEADER + body)), ns)
+            try:
+                return ns["sale"](0)
+            except ZeroDivisionError:
+                return "E"
+
+        guards = {"True": True, "False": False, "1 % x == 0": "E"}
+        answers = {"0": 0, "1": 1, "1 % x": "E"}
+        values = {"2": 2, "1 // x": "E"}
+        for b, a, e in product(guards, answers, values):
+            with self.subTest(b=b, a=a, e=e):
+                branch = f"  if {b}\n    return {a}\n  else\n"
+                binding = f"  let u = {e}\n"
+                before = outcome(branch + "  " + binding + "    return u")
+                after = outcome(binding + branch + "    return u")
+                expected = {True: answers[a], False: values[e], "E": "E"}[guards[b]]
+                self.assertEqual(before, expected)
+                differs = values[e] == "E" and guards[b] is True and answers[a] != "E"
+                self.assertEqual(after, "E" if differs else expected)
+
+    def test_two_exits(self):
+        from linza._interpret import ContractError, execute, violated
+
+        chapter = Path(__file__).resolve().parents[1] / "docs/python/language.md"
+        section = chapter.read_text(encoding="utf-8").split("## Два выхода из блока", 1)[1]
+        source = section.split("```linza\n", 1)[1].split("```")[0]
+        python = section.split("```python\n", 1)[1].split("```")[0]
+        original, revised = {}, {}
+        exec(python, original)
+        exec(python.replace("    audit = 12 // (x + 2)\n", ""), revised)
+        doc = parse(source)
+        check(doc)
+        fn, = doc.nodes
+        ns = {}
+        exec(generate(doc), ns)
+        for x in range(-16, 18):
+            with self.subTest(x=x):
+                env = {"x": x}
+                admitted = violated(fn, "requires", env) is None
+                self.assertEqual(admitted, x >= 0)
+                if x == -2:
+                    self.assertEqual(revised["ratio"](x), -3)
+                elif x == 2:
+                    with self.assertRaises(ZeroDivisionError):
+                        revised["ratio"](x)
+                else:
+                    self.assertEqual(revised["ratio"](x), original["ratio"](x))
+                if x in (-2, 2):
+                    with self.assertRaises(ZeroDivisionError):
+                        original["ratio"](x)
+                    with self.assertRaises(ContractError):
+                        execute(fn.children, env)
+                else:
+                    y = execute(fn.children, env)
+                    self.assertEqual(original["ratio"](x), y)
+                    self.assertEqual(y >= 0, x == 0 or x >= 3)
+                    self.assertEqual(y == 0, x == 0 or x >= 15)
+                if x < 0:
+                    with self.assertRaises(ValueError):
+                        ns["ratio"](x)
+                elif x in (1, 2):
+                    with self.assertRaises(AssertionError if x == 1 else ZeroDivisionError):
+                        ns["ratio"](x)
+                else:
+                    self.assertEqual(ns["ratio"](x), y)
+
+    def test_flat_expression(self):
+        n = 1200
+        prefix = HEADER.replace("-> int", "-> bool") + "  return False and ("
+        source = prefix + "x - " * n + "-x == 0)"
+        doc = parse(source)
+        check(doc)
+        expected = "(" * n + "x" + " - x)" * (n - 1) + " - (- x))"
+        self.assertIn(f"return (False and ({expected} == 0))", zoom(doc, 2))
+        for first, last, error in [
+            ("x", "missing", "имя missing недоступно"),
+            ("x", "True", "для - ожидается int"),
+            ("True", "missing", "для - ожидается int"),
+            ("left", "missing", "имя left недоступно"),
+        ]:
+            text = prefix + first + " - x" * n + " - " + last + " == 0)"
+            with self.subTest(first=first, last=last), self.assertRaises(LinzaError) as err:
+                check(parse(text))
+            self.assertEqual((err.exception.line, err.exception.message), (4, error))
+
+    def test_branch_bindings_and_soft_keywords(self):
+        source = '''linza 1
+module type "Выбор"
+fn type(match: bool) -> int "Код"
+  if match
+    let case = False
+  else
+    let case = 0
+  let case = 2
+  return case'''
+        ns = {}
+        exec(generate(parse(source)), ns)
+        for flag in (True, False):
+            self.assertEqual(ns["type"](flag), 2)
+        with self.assertRaises(TypeError):
+            ns["type"](1)
+        for replacement in ("", "  let case = case + 2\n"):
+            with self.assertRaisesRegex(LinzaError, "имя case недоступно"):
+                check(parse(source.replace("  let case = 2\n", replacement)))
 
     def test_scopes(self):
         check(parse(HEADER + '  step calc "Расчёт"\n    let y = x\n  return y'))
@@ -148,6 +285,25 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn("entity Order", deep)
         with self.assertRaises(LinzaError):
             zoom(doc, 4, "absent")
+
+    def test_nested_focus_preserves_context(self):
+        doc = parse(HEADER + """  if x < 0
+    step stop "Отказать"
+      return 0
+  else
+    step outer "Тариф"
+      step choice "Цена"
+        return x
+""")
+        check(doc)
+        shallow = zoom(doc, 3, "sale.choice")
+        self.assertIn("step outer", shallow)
+        self.assertNotIn("step choice", shallow)
+        view = zoom(doc, 5, "sale.choice")
+        for token in ("if (x < 0)", "step stop", "else", "step outer", "step choice", "return x"):
+            self.assertIn(token, view)
+        self.assertNotIn("return 0", view)
+        self.assertIn("return 0", zoom(doc, 5, "sale"))
 
     def test_generate_check(self):
         target = self.path.parent.parent / "shop.py"

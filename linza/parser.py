@@ -70,7 +70,7 @@ class _Parser:
                 raise LinzaError(path, number, "ожидается перевод строки LF или CRLF")
             if "\t" in raw:
                 raise LinzaError(path, number, "замените табуляцию пробелами")
-            raw = raw.rstrip(" \r")
+            raw = raw.rstrip(" ")
             body = raw.lstrip(" ")
             if body and not body.startswith("#"):
                 self.rows.append((number, len(raw) - len(body), body))
@@ -104,6 +104,8 @@ class _Parser:
             if not value.strip():
                 raise ValueError
             return value
+        except UnicodeEncodeError:
+            raise self.error("описание содержит одиночный суррогат Unicode") from None
         except ValueError:
             raise self.error("ожидается непустое описание в двойных кавычках JSON") from None
 

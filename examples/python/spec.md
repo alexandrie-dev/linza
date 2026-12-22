@@ -12,3 +12,19 @@
 {"fn":"window.fits","args":[4,2,2],"expect":false}
 {"fn":"window.fits","args":[0,2,0],"expect":false}
 ```
+
+## Сколько коробок поместится
+
+Функция `packing.fits` проверяет, можно ли разложить целое число предметов
+`items` не более чем в `limit` одинаковых коробок вместимостью `size`.
+Все три числа целые неотрицательные. Для пустого заказа подходит даже
+нулевая вместимость. Для непустого нужна положительная вместимость,
+иначе данные заказа недопустимы. Неполная последняя коробка учитывается.
+
+```linza-examples
+{"fn":"packing.fits","args":[0,0,0],"expect":true}
+{"fn":"packing.fits","args":[1,3,0],"expect":false}
+{"fn":"packing.fits","args":[5,3,2],"expect":true}
+{"fn":"packing.fits","args":[6,3,2],"expect":true}
+{"fn":"packing.fits","args":[7,3,2],"expect":false}
+```

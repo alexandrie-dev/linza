@@ -22,13 +22,29 @@ def check(doc: Document) -> None:
         scope[name] = typ
 
     def infer(node, expr, scope):
+        # Сначала дети слева направо, затем их родитель. Длинная сумма
+        # даёт глубокое дерево даже без единой пары скобок в тексте.
+        pending = [(expr, False)]
+        types = []
+        while pending:
+            item, visited = pending.pop()
+            if item.args and not visited:
+                pending.append((item, True))
+                pending.extend((child, False) for child in reversed(item.args))
+                continue
+            start = len(types) - len(item.args)
+            args = types[start:]
+            del types[start:]
+            types.append(infer_one(node, item, scope, args))
+        return types[0]
+
+    def infer_one(node, expr, scope, args):
         if expr.op in ("bool", "int"):
             return expr.op
         if expr.op == "name":
             if expr.value not in scope:
                 fail(node, f"имя {expr.value} недоступно")
             return scope[expr.value]
-        args = [infer(node, arg, scope) for arg in expr.args]
         if expr.op in ("==", "!="):
             if args[0] != args[1]:
                 fail(node, "для равенства нужны одинаковые типы")

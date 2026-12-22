@@ -108,6 +108,23 @@ fn ValueError(type: int, TypeError: bool) -> bool "Функция\nraise Excepti
                 generate(self.doc, write=True)
             self.assertEqual(self.target.read_bytes(), data)
 
+    def test_deep_boolean_chain_preview_and_write(self):
+        source = ('linza 1\nmodule calc "М"\nfn f(x: int) -> bool "Ф"\n'
+                  '  return x == 0' + ' or False' * 1100 + ' or 6 // x == 2')
+        self.model.write_text(source, encoding="utf-8")
+        doc = parse_file(self.model)
+        code = generate(doc)
+        self.model.write_text(source.replace("x == 0", "x == 1"), encoding="utf-8")
+        with self.assertRaisesRegex(LinzaError, "изменилась"):
+            generate(doc, write=True)
+        self.assertFalse(self.target.exists())
+        self.model.write_text(source, encoding="utf-8")
+        self.assertEqual(generate(doc, write=True), code)
+        self.assertFalse(drift(doc))
+        f = runpy.run_path(str(self.target))["f"]
+        for x in (0, 1, 3, -3):
+            self.assertIs(f(x), x == 0 or 6 // x == 2)
+
     def test_stale_model(self):
         self.model.write_text(MODEL.replace("10", "20"), encoding="utf-8")
         with self.assertRaisesRegex(LinzaError, "изменилась"):

@@ -15,9 +15,12 @@ _WORKER = """
 import contextlib, json, os, sys, types
 
 path, name, args = json.load(sys.stdin)
+# Перенаправление sys.stdout само по себе пропускает os.write(1, ...).
+channel = os.fdopen(os.dup(1), "w", encoding="ascii")
 phase = "загрузка"
 try:
     with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
+        os.dup2(sink.fileno(), 1)
         # run_path импортирует pkgutil уже с изменённым sys.path.
         # Компилируем только указанный файл до подключения соседей.
         with open(path, 'rb') as source:
@@ -39,13 +42,17 @@ try:
         phase = "вызов"
         result = function(*args)
     phase = "передача ответа"
-    if type(result) not in (int, bool):
-        reply = [False, 'тип ответа ' + type(result).__name__]
+    # Членство в кортеже вызывает сравнение классов, а JSON стирает подкласс int.
+    kind = type(result)
+    if kind is not int and kind is not bool:
+        reply = [False, 'тип ответа ' + kind.__name__]
     else:
         reply = [True, result]
-    print(json.dumps(reply))
+    print(json.dumps(reply), file=channel)
 except BaseException as exc:
-    print(json.dumps([False, phase + ': ' + type(exc).__name__ + ': ' + str(exc)]))
+    print(json.dumps([False, phase + ': ' + type(exc).__name__ + ': ' + str(exc)]), file=channel)
+finally:
+    channel.close()
 """
 
 
@@ -65,6 +72,8 @@ def observe(path: Path, name: str, args: list, *, allow_exec: bool, timeout=None
         ok, value = json.loads(process.stdout)
     except subprocess.TimeoutExpired as exc:
         raise ObservationError(f"нет ответа за {exc.timeout} с") from exc
+    except OverflowError as exc:
+        raise ObservationError(f"превышен числовой предел наблюдателя: {exc}") from exc
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         raise ObservationError(f"сбой обмена с процессом: {exc}") from exc
     if ok is False and type(value) is str:

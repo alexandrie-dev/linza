@@ -22,12 +22,15 @@ class FlowTests(unittest.TestCase):
         q = "Привет"
         for text, chunks, result, expected in (
             ("  ", [], "Пустое сообщение", [call.reject()]),
+            ("\u2003", [], "Пустое сообщение", [call.reject()]),
+            ("\u200b", [], "Готово", [call.request("\u200b"), call.save("\u200b", "")]),
+            ("\tА\n", [], "Готово", [call.request("\tА\n"), call.save("\tА\n", "")]),
             (q, ["Да", "!"], "Готово", [call.request(q), call.show("Да"),
                                         call.show("!"), call.save(q, "Да!")]),
             (q, interrupted(), "Обрыв", [call.request(q), call.show("Да"), call.warn()]),
             (q, [], "Готово", [call.request(q), call.save(q, "")]),
         ):
-            with self.subTest(result=result):
+            with self.subTest(text=text, result=result):
                 chat = Mock()
                 chat.request.return_value = chunks
                 self.assertEqual(send(text, chat), result)
@@ -96,7 +99,51 @@ flow update "Записать настройки"
                 reference = (dest / "references/language.md").read_text(encoding="utf-8")
                 model = reference.split("```linza\n")[-1].split("```")[0]
                 doc = parse(model, base / "linza/streaming.linza")
-                self.assertEqual(doc.source, base / "chat.ts")
+                self.assertEqual(doc.source, base / "chat.py")
                 check_trace(doc, "send", ["request", "show", "warn"])
                 with self.assertRaises(LinzaError):
                     check_trace(doc, "send", ["request", "warn", "save"])
+
+    def test_streaming_is_not_buffering(self):
+        def buffered(text, chat):
+            parts = list(chat.request(text))
+            for part in parts:
+                chat.show(part)
+            chat.save(text, "".join(parts))
+            return "Готово"
+
+        def run(handler, parts, broken=False):
+            screen = []
+            history = [("до", "опыта")]
+            snapshots = []
+
+            def stream(text):
+                for part in parts:
+                    yield part
+                    # Перед следующим элементом, концом или исключением.
+                    snapshots.append(tuple(screen))
+                if broken:
+                    raise ConnectionError
+
+            chat = Mock()
+            chat.request.side_effect = stream
+            chat.show.side_effect = screen.append
+            chat.save.side_effect = lambda text, answer: history.append((text, answer))
+            result = handler(" x ", chat)
+            check_trace(parse_file(CHAT), "send", [c[0] for c in chat.mock_calls])
+            return (result, chat.mock_calls, screen, history), snapshots
+
+        for parts in ([], ["а"], ["а", "", "б"]):
+            actual, snapshots = run(send, parts)
+            mutant, delayed = run(buffered, parts)
+            self.assertEqual(actual, mutant)
+            self.assertEqual(actual[2], parts)
+            self.assertEqual(actual[3], [("до", "опыта"), (" x ", "".join(parts))])
+            self.assertEqual(snapshots, [tuple(parts[:i]) for i in range(1, len(parts) + 1)])
+            self.assertEqual(delayed, [()] * len(parts))
+            self.assertEqual(snapshots == delayed, not parts)
+
+            failed, interrupted = run(send, parts, broken=True)
+            self.assertEqual(failed[0], "Обрыв")
+            self.assertEqual(failed[2:], (parts, [("до", "опыта")]))
+            self.assertEqual(interrupted, snapshots)

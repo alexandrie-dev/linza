@@ -57,6 +57,115 @@ class Algebra(unittest.TestCase):
                 self.assertIs(execute(fn.children, {"x": x}), x in accepted)
                 self.assertIs(namespace["enough"](x), x in accepted)
 
+    def test_share_continuations(self):
+        chapter = Path(__file__).resolve().parents[1] / "docs/python/logic.md"
+        section = chapter.read_text(encoding="utf-8").split("### Куда передавать продолжение")[1]
+        source = section.split("```linza\n", 1)[1].split("```", 1)[0]
+        # Расчёт по вместимости групп, без деления и остатка.
+        values = [0, 12, 6, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 0]
+        moved = source.replace("  step allocate", "  let d = 12 // x\n  step allocate")
+        for change, program in (
+            ("original", source),
+            ("unused", source.replace("12 % x", "0")),
+            ("early", source.replace("return 0", "return 1")),
+            ("moved", moved.replace("let q = 12 // x", "let q = d")),
+        ):
+            doc = parse(program)
+            fn, = doc.nodes
+            namespace = {}
+            exec(generate(doc), namespace)
+            share = namespace["share"]
+            body_ok, call_ok, ones = set(), set(), set()
+            for x in range(-1, 14):
+                with self.subTest(change=change, x=x):
+                    env = {"x": x}
+                    allowed = 0 <= x <= 10
+                    self.assertEqual(violated(fn, "requires", env) is None, allowed)
+                    if change == "moved" and x == 0:
+                        with self.assertRaises(ContractError) as error:
+                            execute(fn.children, env)
+                        self.assertIsInstance(error.exception.__cause__, ZeroDivisionError)
+                        with self.assertRaises(ZeroDivisionError):
+                            share(x)
+                        continue
+                    expected = -12 if x == -1 else values[x]
+                    bad_return = change == "early" and x == 0
+                    if bad_return:
+                        expected = 1
+                    result = execute(fn.children, env)
+                    self.assertIs(type(result), int)
+                    self.assertEqual(result, expected)
+                    if violated(fn, "ensures", {"x": x, "result": result}) is None:
+                        body_ok.add(x)
+                    if not allowed:
+                        with self.assertRaises(ValueError):
+                            share(x)
+                    elif bad_return:
+                        with self.assertRaises(AssertionError):
+                            share(x)
+                    else:
+                        answer = share(x)
+                        self.assertIs(type(answer), int)
+                        self.assertEqual(answer, expected)
+                        call_ok.add(x)
+                        if answer == 1:
+                            ones.add(x)
+            start = 1 if change in ("early", "moved") else 0
+            self.assertEqual(body_ok, set(range(start, 13)))
+            self.assertEqual(call_ok, set(range(start, 11)))
+            self.assertEqual(ones, {7, 8, 9, 10})
+
+    def test_share_across_chapters(self):
+        chapters = Path(__file__).resolve().parents[1] / "docs/python"
+        graphs = []
+        for name in ("logic", "contracts"):
+            text = (chapters / f"{name}.md").read_text(encoding="utf-8")
+            source, = (part.split("```", 1)[0] for part in text.split("```linza\n")[1:]
+                       if "\nfn share(" in part.split("```", 1)[0])
+            doc = parse(source)
+            fn, = doc.nodes
+            namespace = {}
+            exec(generate(doc), namespace)
+            graph = set()
+            for x in range(14):
+                y = execute(fn.children, {"x": x})
+                if violated(fn, "ensures", {"x": x, "result": y}) is None:
+                    graph.add((x, y))
+                if x <= 10:
+                    self.assertEqual(namespace["share"](x), y)
+                else:
+                    with self.assertRaises(ValueError):
+                        namespace["share"](x)
+            graphs.append(graph)
+        strong, weak = graphs
+        self.assertEqual(weak - strong, {(13, 0)})
+        self.assertFalse(strong - weak)
+        for graph in graphs:
+            self.assertEqual({x for x, y in graph if x <= 10 and y <= 3},
+                             {0, 4, 5, 6, 7, 8, 9, 10})
+
+    def test_block_composition(self):
+        # Строка задаёт выход префикса, столбец — исход продолжения.
+        expected = {"T": "TTT", "F": "FFF", "E": "EEE", "N": "TFE"}
+        terms = {"T": "True", "F": "False", "E": "1 // x == 0"}
+        seen = set()
+        for guard, early, local, tail in product(terms, repeat=4):
+            body = f"""  step first "Префикс"
+    if {terms[guard]}
+      return {terms[early]}
+    else
+      let a = {terms[local]}
+  return {terms[tail]}"""
+            fn, decide = model(body)
+            env = {"x": 0, "y": 0}
+            prefix = {"T": early, "F": "E" if local == "E" else "N", "E": "E"}[guard]
+            seen.add((prefix, tail))
+            answer = expected[prefix]["TFE".index(tail)]
+            with self.subTest(body=body):
+                self.assertEqual(outcome(lambda: execute(fn.children, env)), answer)
+                self.assertEqual(outcome(lambda: decide(0, 0)), answer)
+        self.assertEqual(seen, set(product("TFEN", "TFE")))
+
     def test_tables_and_transposition(self):
         # Независимый оракул. Строки и столбцы идут в порядке T F E.
         tables = {"and": ("TFE", "FFF", "EEE"), "or": ("TTT", "TFE", "EEE")}
@@ -127,3 +236,70 @@ class Algebra(unittest.TestCase):
                 self.assertEqual(expected, outcome(lambda: execute(
                     fn.children, {"x": 0, "y": 1})))
                 self.assertEqual(expected, outcome(lambda: decide(0, 1)))
+
+    def test_definedness_in_separating_contexts(self):
+        # Одна строка соответствует исходу, столбцы — проверяемым значениям.
+        # Оракул задан явно, включая нулевую строку для ошибки.
+        for terms, constants, rows in (
+            (("False", "True", "1 // x == 0"), ("False", "True"),
+             ("10", "01", "00")),
+            (("-1", "0", "1", "1 % x"), ("-1", "0", "1"),
+             ("100", "010", "001", "000")),
+        ):
+            observations = []
+            for term, row in zip(terms, rows):
+                bits = ""
+                for constant in constants:
+                    with self.subTest(term=term, constant=constant):
+                        fn, decide = model(
+                            f"  return ({term}) == ({constant}) or 1 // 0 == 0")
+                        direct = outcome(lambda: execute(fn.children, {"x": 0, "y": 0}))
+                        self.assertEqual(direct, outcome(lambda: decide(0, 0)))
+                        self.assertIn(direct, ("T", "E"))
+                        bits += "1" if direct == "T" else "0"
+                self.assertEqual(bits, row)
+                observations.append(bits)
+            self.assertEqual(len(set(observations)), len(terms))
+
+    def test_context_with_a_parameter_separates_only_constants_in_this_family(self):
+        for term, domain in (("-1", {-1}), ("0", {0}), ("1", {1}),
+                             ("x + 1", set()), ("x - 1", set())):
+            fn, decide = model(f"  return ({term}) == x or 1 // 0 == 0")
+            for x in range(-2, 3):
+                with self.subTest(term=term, x=x):
+                    expected = "T" if x in domain else "E"
+                    self.assertEqual(outcome(lambda: execute(
+                        fn.children, {"x": x, "y": 0})), expected)
+                    self.assertEqual(outcome(lambda: decide(x, 0)), expected)
+
+    def test_extraction_preserves_first_error_exactly_when_labels_match(self):
+        def observe(call):
+            try:
+                value = call()
+            except ContractError as error:
+                self.assertIsInstance(error.__cause__, ZeroDivisionError)
+                return error.__cause__.args
+            except ZeroDivisionError as error:
+                return error.args
+            self.assertIs(type(value), bool)
+            return value
+
+        terms = {
+            "True": True, "False": False,
+            "1 // x == 0": observe(lambda: 1 // 0),
+            "1 % x == 0": observe(lambda: 1 % 0),
+        }
+        for op, p, q in product(("and", "or"), terms, terms):
+            with self.subTest(op=op, p=p, q=q):
+                left, right = terms[p], terms[q]
+                proceeds = left is (op == "and")
+                original = right if proceeds else left
+                extracted = right if isinstance(right, tuple) else original
+                for body, expected in (
+                    (f"  return {p} {op} {q}", original),
+                    (f"  let t = {q}\n  return {p} {op} t", extracted),
+                ):
+                    fn, decide = model(body)
+                    self.assertEqual(observe(lambda: execute(
+                        fn.children, {"x": 0, "y": 0})), expected)
+                    self.assertEqual(observe(lambda: decide(0, 0)), expected)

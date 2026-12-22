@@ -109,11 +109,18 @@ def _plan(doc, cases, functions):
             value = execute(case.fn.children, env.copy())
             if type(value).__name__ != case.fn.type:
                 raise ContractError("ошибка типа ответа Linza")
-            if case.expected is not None and value != case.expected:
-                raise ContractError(f"spec.md ожидает {case.expected}, Linza вернула {value}")
-            line = violated(case.fn, "ensures", dict(env, result=value))
-            if line is not None:
-                raise ContractError(f"Linza вернула {value}, нарушено ensures, строка {line}")
+            mismatch = case.expected is not None and value != case.expected
+            failure = None
+            try:
+                line = violated(case.fn, "ensures", dict(env, result=value))
+                if line is not None:
+                    failure = f"нарушено ensures, строка {line}"
+            except ContractError as exc:
+                failure = str(exc)
+            if mismatch or failure:
+                prefix = f"spec.md ожидает {case.expected}, " if mismatch else ""
+                suffix = f", {failure}" if failure else ""
+                raise ContractError(f"{prefix}Linza вернула {value}{suffix}")
         except ContractError as exc:
             raise ContractError(f"{case.label()}: {exc}") from exc
         yield case, value

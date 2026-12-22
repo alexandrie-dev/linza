@@ -1,4 +1,5 @@
 """Детерминированный перевод проверенного дерева Linza 1 в Python 3."""
+from dataclasses import fields, is_dataclass
 import os
 from pathlib import Path
 import stat
@@ -10,28 +11,61 @@ from .parser import parse_file
 from .semantic import check
 
 
-# Только эти группы допускают снятие скобок слева без цепочки сравнений.
-_LEFT_GROUPS = (("+", "-"), ("*", "//", "%"), ("and",), ("or",))
+# В последней попытке учитываем приоритеты Python и сторону потомка.
+_NOT = 3
+_COMPARE = 4
+_BINARY_PRIORITY = {
+    "or": 1, "and": 2,
+    **dict.fromkeys(("==", "!=", "<", ">", "<=", ">="), _COMPARE),
+    "+": 5, "-": 5, "*": 6, "//": 6, "%": 6,
+}
 
 
-def _expr(expr: Expr, compact=False, parent=None) -> str:
-    if expr.op in ("int", "bool", "name"):
-        return str(expr.value)
-    if len(expr.args) == 1 and expr.op in ("not", "-"):
-        prefix = "not " if expr.op == "not" else "-"
-        return f"({prefix}{_expr(expr.args[0], compact)})"
-    if expr.op in ("+", "-", "*", "//", "%", "and", "or", "==", "!=", "<", ">", "<=", ">="):
-        left, right = expr.args
-        value = f"{_expr(left, compact, expr.op)} {expr.op} {_expr(right, compact)}"
-        if compact and any(parent in group and expr.op in group for group in _LEFT_GROUPS):
-            return value
-        return f"({value})"
-    raise ValueError(f"неподдерживаемая операция {expr.op}")
+def _expr(expr: Expr, style: str, minimum=0) -> str:
+    """Печать в порядке текста. Стек хранит строки и ещё не раскрытые узлы."""
+    parts = []
+    pending = [(expr, minimum)]
+    while pending:
+        task = pending.pop()
+        if isinstance(task, str):
+            parts.append(task)
+            continue
+        node, threshold = task
+        if not node.args:
+            parts.append(str(node.value))
+            continue
+        unary = len(node.args) == 1
+        if unary:
+            priority = _NOT if node.op == "not" else 7
+        else:
+            priority = _BINARY_PRIORITY[node.op]
+
+        # В режиме left порог задаётся только левому потомку
+        # и разрешает снять скобки лишь при равном приоритете.
+        wrap = priority < threshold if style == "precedence" else (
+            style == "full" or priority != threshold)
+        if wrap:
+            parts.append("(")
+            pending.append(")")
+        if unary:
+            parts.append("not " if node.op == "not" else "-")
+            pending.append((node.args[0], priority if style == "precedence" else 0))
+        else:
+            left, right = node.args
+            if style == "precedence":
+                lo = priority + (priority == _COMPARE)
+                hi = priority + 1
+            else:
+                lo = priority if priority != _COMPARE else 0
+                hi = 0
+            pending.extend(((right, hi), f" {node.op} ", (left, lo)))
+    return "".join(parts)
 
 
-def _render(doc, compact=False):
+def _render(doc, style="full"):
     def expression(node):
-        return _expr(node.expr, compact)
+        guard = node.kind in ("requires", "ensures")
+        return _expr(node.expr, style, _NOT if guard and style == "precedence" else 0)
 
     lines = ["# Linza 1 — Python 3", "import builtins as _py"]
 
@@ -102,9 +136,11 @@ def _render(doc, compact=False):
     except SyntaxError:
         # Полная расстановка скобок может превысить предел вложенности
         # парсера Python. Сохраняем байты всех уже переводимых моделей.
-        if compact:
-            raise
-        return _render(doc, compact=True)
+        if style == "full":
+            return _render(doc, "left")
+        if style == "left":
+            return _render(doc, "precedence")
+        raise
     return code
 
 
@@ -131,6 +167,25 @@ def _publish(path, data):
         os.link(temp.name, path)
 
 
+def _same_tree(doc, current):
+    # Рекурсивное равенство dataclass может исчерпать стек на длинном or.
+    pending = [(doc, current)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if is_dataclass(left):
+            pending.extend((getattr(left, f.name), getattr(right, f.name))
+                           for f in fields(left) if f.compare)
+        elif isinstance(left, (list, tuple)):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right))
+        elif left != right:
+            return False
+    return True
+
+
 def generate(doc: Document, write=False) -> str:
     """Принимает дерево из parser. По умолчанию возвращает только текст."""
     check(doc)
@@ -142,7 +197,7 @@ def generate(doc: Document, write=False) -> str:
         raise LinzaError(doc.path, doc.line, f"перевод в Python невозможен ({exc})") from exc
     if write:
         check_path(doc.path)
-        if parse_file(doc.path) != doc:
+        if not _same_tree(doc, parse_file(doc.path)):
             raise LinzaError(doc.path, doc.line, "модель изменилась, повторите просмотр")
         _publish(doc.source, code.encode("utf-8"))
     return code

@@ -1,0 +1,13 @@
+linza 1
+module packing "Упаковка заказа"
+fn fits(items: int, size: int, limit: int) -> bool "Достаточно ли коробок"
+  requires items >= 0 and size >= 0 and limit >= 0
+  requires items == 0 or size > 0
+  ensures result == (items <= limit * size)
+  step count "Неполная коробка тоже занимает место"
+    if items == 0
+      let boxes = 0
+      return boxes <= limit
+    else
+      let boxes = -(-items // size)
+      return boxes <= limit

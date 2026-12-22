@@ -16,19 +16,32 @@ _UNARY = {"not": operator.not_, "-": operator.neg, "+": operator.pos}
 
 
 def evaluate(expr: Expr, env: dict):
-    op = expr.op
-    if op in ("int", "bool"):
-        return expr.value
-    if op == "name":
-        return env[expr.value]
-    left = evaluate(expr.args[0], env)
-    if len(expr.args) == 1:
-        return _UNARY[op](left)
-    if op == "and":
-        return left and evaluate(expr.args[1], env)
-    if op == "or":
-        return left or evaluate(expr.args[1], env)
-    return _BINARY[op](left, evaluate(expr.args[1], env))
+    # Кадр (узел, None) ждёт первый операнд. Иначе в нём уже
+    # сохранён левый операнд строгой операции, включая 0 или False.
+    pending = []
+    while True:
+        while expr.args:
+            pending.append((expr, None))
+            expr = expr.args[0]
+        value = env[expr.value] if expr.op == "name" else expr.value
+        while pending:
+            parent, left = pending.pop()
+            op = parent.op
+            if left is not None:
+                value = _BINARY[op](left, value)
+            elif len(parent.args) == 1:
+                value = _UNARY[op](value)
+            elif (op == "and" and not value) or (op == "or" and value):
+                continue
+            else:
+                # Для and/or при продолжении ответом будет сам правый
+                # операнд. Строгой операции понадобится ещё один кадр.
+                if op not in ("and", "or"):
+                    pending.append((parent, value))
+                expr = parent.args[1]
+                break
+        else:
+            return value
 
 
 class ContractError(ValueError):
@@ -66,10 +79,12 @@ def execute(nodes, env):
 
 
 def _literals(expr):
-    if expr.op == "int":
-        yield expr.value
-    for arg in expr.args:
-        yield from _literals(arg)
+    pending = [expr]
+    while pending:
+        item = pending.pop()
+        if item.op == "int":
+            yield item.value
+        pending.extend(reversed(item.args))
 
 
 def _constants(nodes):

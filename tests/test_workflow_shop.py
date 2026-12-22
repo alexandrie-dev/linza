@@ -48,6 +48,42 @@ class ShopWorkflow(unittest.TestCase):
             self.cli("generate", model, "--check")
             self.cli("verify", model, "--allow-exec")
 
+    def test_hidden_tariff_change(self):
+        before = self.cli("zoom", self.discount)
+        args = ("zoom", self.discount, "--depth", "4", "--focus", "discount.choose")
+        full = self.cli(*args)
+        model = self.discount.read_text(encoding="utf-8")
+        self.assertIn("if total >= 100", model)
+        self.discount.write_text(model.replace("if total >=", "if total >"), encoding="utf-8")
+        self.assertEqual(self.cli("zoom", self.discount), before)
+        self.assertNotEqual(self.cli(*args), full)
+        self.cli("check", self.discount)
+        failure = self.cli("verify", self.discount, "--allow-exec", success=False)
+        self.assertIn("100", failure)
+        self.assertIn("spec.md ожидает 10, Linza вернула 0", failure)
+        self.assertIn("нарушено ensures, строка 5", failure)
+        self.assertIn("Успешных вызовов Python: 0", failure)
+        from linza import parse_file
+        from linza._interpret import violated
+        fn, = parse_file(self.discount).nodes
+        self.assertEqual(violated(fn, "ensures", {"total": 100, "result": 0}), 5)
+
+    def test_client_argument(self):
+        from examples.shop.checkout import payable
+        from examples.shop.pricing.discount import discount
+
+        table = (self.shop / "spec.md").read_text(encoding="utf-8")
+        cases = [tuple(map(int, row.strip("|").split("|")))
+                 for row in table.splitlines() if row.startswith("| ") and row[2].isdigit()]
+        self.assertEqual([t for t, _, _ in cases], [0, 99, 100, 109, 110])
+        for total, saving, price in cases:
+            self.assertEqual((discount(total), payable(total, discount(total))), (saving, price))
+            self.assertEqual(payable(total, discount(total + 1)) != price, total in (99, 109))
+        differences = {t: payable(t, discount(t)) - payable(t, discount(t + 1))
+                       for t in range(501)}
+        self.assertEqual({t: d for t, d in differences.items() if d},
+                         {99: 10, **dict.fromkeys(range(109, 501, 10), 1)})
+
     def test_purchase(self):
         from examples.shop.checkout import payable
         from examples.shop.pricing.discount import discount

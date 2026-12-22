@@ -85,6 +85,17 @@ class VerifyTests(unittest.TestCase):
                 self.assertIn(diagnostic, report.format())
                 run.assert_not_called()
 
+    def test_example_mismatch_keeps_postcondition_diagnostic(self):
+        for condition, diagnostic in [("result > 0", "нарушено ensures"),
+                                      ("1 // result > 0", "строка 5, ensures")]:
+            model = MODEL.replace(">= 100", "> 100").replace("result >= 0", condition)
+            with self.subTest(condition), patch("linza.verify.observe") as run:
+                report = verify(self.prepare(model=model), allow_exec=True)
+                self.assertFalse(report.ok)
+                self.assertIn("spec.md ожидает 10, Linza вернула 0", report.format())
+                self.assertIn(diagnostic, report.format())
+                run.assert_not_called()
+
     def test_failures_of_implementation(self):
         for body, message in [
             ("return -1", "ensures"), ("return False", "тип bool"),
@@ -95,12 +106,113 @@ class VerifyTests(unittest.TestCase):
                 self.assertFalse(report.ok)
                 self.assertIn(message, report.format())
 
+    def test_result_type_identity_before_json(self):
+        model = '''linza 1
+module shop "Магазин"
+fn f() -> int "Единица"
+  return 1
+'''
+        row = '{"fn":"shop.f","args":[],"expect":1}'
+        for comparison in ("return True", "raise RuntimeError()"):
+            code = f'''class M(type):
+    def __eq__(self, other):
+        {comparison}
+class N(int, metaclass=M):
+    pass
+def f():
+    return N(1)
+'''
+            with self.subTest(comparison):
+                report = verify(self.prepare(code, row, model), allow_exec=True)
+                self.assertFalse(report.ok)
+                self.assertEqual(report.checked, 0)
+                self.assertIn("тип ответа N", report.format())
+
+    def test_deep_expression_separates_evaluation_and_literal_order(self):
+        from linza._interpret import probes
+        model = 'linza 1\nmodule shop "М"\nfn f(x: int) -> bool "Ноль"\n  return '
+        row = '{"fn":"shop.f","args":[0],"expect":true}'
+        code = "def f(x): return x == 0"
+        for expression, order in [
+            ("x == 0" + " or False" * 1100, [0, 1, -1]),
+            ("x == 0" + " or False" * 1100 + " or (False and 7 // 0 == 4)",
+             [0, 1, -1, 7, 6, 8, -7, -8, -6, 4, 3, 5, -4, -5, -3]),
+            ("x" + " - 1" * 1100 + " == -1100", [0, 1, -1, 2, -2, 1100, 1099, 1101,
+                                                   -1100, -1101, -1099]),
+        ]:
+            with self.subTest(tail=expression[-32:]):
+                doc = self.prepare(code, row, model + expression + "\n")
+                self.assertEqual(list(probes(doc.nodes[0])), [(x,) for x in order])
+                report = verify(doc, allow_exec=True)
+                self.assertTrue(report.ok, report.format())
+                self.assertEqual(report.checked, len(order))
+
+    def test_early_return_and_call_domain(self):
+        from linza._interpret import execute, violated
+        chapter = Path(__file__).resolve().parents[1] / "docs/python/contracts.md"
+        model = chapter.read_text(encoding="utf-8").split("## Возврат до деления")[1]
+        model = model.split("```linza\n")[1].split("```")[0]
+        row = '{"fn":"shop.share","args":[0],"expect":0}'
+        code = "def share(x): return divmod(12, x)[0] if x else 0"
+        doc = self.prepare(code, row, model)
+        fn = doc.nodes[0]
+        for x in range(-13, 14):
+            env = dict(x=x)
+            y = execute(fn.children, env.copy())
+            self.assertEqual(y <= 3, x <= 0 or x >= 4)
+            allowed = violated(fn, "requires", env) is None
+            valid = violated(fn, "ensures", dict(env, result=y)) is None
+            self.assertEqual(allowed and valid and y <= 3, x in {0, *range(4, 11)})
+        report = verify(self.prepare(code, row, model), allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+        mutant = model.replace("  step guard", "  let q = 12 // x\n  step guard").replace(
+            "return 12 // x", "return q")
+        with patch("linza.verify.observe") as run:
+            report = verify(self.prepare(code, row, mutant), allow_exec=True)
+            self.assertFalse(report.ok)
+            self.assertIn("spec.md:3 share(0,)", report.format())
+            self.assertIn("let", report.format())
+            run.assert_not_called()
+
+    def test_empty_domain_and_impossible_guarantee(self):
+        for pre, diagnostic in [("False", "нарушает requires"), ("True", "нарушено ensures")]:
+            model = MODEL.replace("requires total >= 0", "requires " + pre).replace(
+                "ensures result >= 0", "ensures result != result")
+            with self.subTest(pre), patch("linza.verify.observe") as run:
+                report = verify(self.prepare(model=model), allow_exec=True)
+                self.assertFalse(report.ok)
+                self.assertIn(diagnostic, report.format())
+                run.assert_not_called()
+
+    def test_stdout_is_not_a_return_channel(self):
+        model = 'linza 1\nmodule shop "М"\nfn f() -> int "Единица"\n  return 1\n'
+        row = '{"fn":"shop.f","args":[],"expect":1}'
+        prefix = "import os\ndef f(): os.write(1, b'[true,1]')"
+        for end, ok in [("return 1", True), ("return 2", False), ("os._exit(0)", False)]:
+            with self.subTest(end):
+                doc = self.prepare(prefix + "; " + end, row, model)
+                report = verify(doc, allow_exec=True)
+                self.assertEqual(report.ok, ok, report.format())
+                self.assertEqual(report.checked, int(ok))
+                if end == "return 2":
+                    self.assertIn("получено 2", report.format())
+                if end == "os._exit(0)":
+                    self.assertIn("сбой обмена", report.format())
+
     def test_timeout_is_inconclusive(self):
         doc = self.prepare()
         with patch("linza._observe.subprocess.run", side_effect=subprocess.TimeoutExpired("python", 3)):
             report = verify(doc, allow_exec=True)
         self.assertFalse(report.ok)
         self.assertIn("нет ответа", report.format())
+
+    def test_process_timeout_out_of_platform_range(self):
+        doc = self.prepare()
+        with patch("linza._observe.subprocess.run", side_effect=OverflowError("timestamp too large")):
+            report = verify(doc, timeout=1e30, allow_exec=True)
+        self.assertFalse(report.ok)
+        self.assertEqual(report.checked, 0)
+        self.assertIn("числовой предел наблюдателя", report.format())
 
     def test_missing_example_for_second_function(self):
         doc = self.prepare(model=MODEL + 'fn free() -> bool "Бесплатно"\n  return True\n')
@@ -176,8 +288,12 @@ fn f() -> int "Значение"
         doc = self.prepare("from helper import n\ndef f(): return n", row, model)
         report = verify(doc, allow_exec=True)
         self.assertTrue(report.ok, report.format())
-        sibling.write_text("n = 1", encoding="utf-8")
+        # Ошибка действительно запрошенного соседа должна остаться видимой.
         doc = self.prepare("def f():\n    from pkgutil import n\n    return n", row, model)
+        report = verify(doc, allow_exec=True)
+        self.assertFalse(report.ok)
+        self.assertIn("вызов: RuntimeError: unrequested", report.format())
+        sibling.write_text("n = 1", encoding="utf-8")
         report = verify(doc, allow_exec=True)
         self.assertTrue(report.ok, report.format())
 
@@ -218,6 +334,47 @@ fn f(x: int) -> int "Тождество"
             report = verify(self.prepare(mutant, fixed, version), allow_exec=True)
             self.assertFalse(report.ok)
             self.assertIn("spec.md:4", report.format())
+
+    def test_same_probe_set_different_first_mismatch(self):
+        from linza._interpret import probes
+        row = '{"fn":"shop.f","args":[0],"expect":0}'
+        mutant = "def f(x): return x + (x in (3, 7))"
+        for first, second in [(3, 7), (7, 3)]:
+            model = f'''linza 1
+module shop "Магазин"
+fn f(x: int) -> int "Тождество"
+  ensures True or result == {first} or result == {second}
+  return x
+'''
+            doc = self.prepare(mutant, row, model)
+            domain = set(range(-4, 5)) | {6, 7, 8, -6, -7, -8}
+            self.assertEqual(set(probes(doc.nodes[0])), {(n,) for n in domain})
+            report = verify(doc, allow_exec=True)
+            self.assertFalse(report.ok)
+            self.assertEqual(report.checked, 3)
+            self.assertIn(f"проба f({first},)", report.format())
+
+    def test_factor_order_changes_first_plan_error_before_any_call(self):
+        from linza._interpret import execute, probes
+        row = '{"fn":"shop.f","args":[0,0],"expect":false}'
+        for first, second in [(4, 9), (9, 4)]:
+            model = f'''linza 1
+module shop "Магазин"
+fn f(x: int, y: int) -> bool "Проверка частного"
+  return 1 // ((x - {first}) * (x - {second})) == 1
+'''
+            doc = self.prepare("def f(x, y): return False", row, model)
+            domain = set(range(-5, 6)) | {-10, -9, -8, 8, 9, 10}
+            self.assertEqual(set(probes(doc.nodes[0])), {(x, y) for x in domain for y in domain})
+            with self.subTest(first), patch("linza.verify.observe") as run, \
+                    patch("linza.verify.execute", wraps=execute) as body:
+                report = verify(doc, allow_exec=True)
+                self.assertFalse(report.ok)
+                self.assertIn(f"проба f({first}, 0)", report.format())
+                self.assertIn("строка 4, return", report.format())
+                self.assertEqual(body.call_count, 5 * 17 + 1)
+                self.assertEqual(report.checked, 0)
+                run.assert_not_called()
 
     def test_false_precondition_skips_probe_but_error_blocks_all_calls(self):
         guarded = MODEL.replace("  requires total >= 0",
