@@ -21,6 +21,14 @@ class Report:
         return f"{self.message} | Успешных вызовов Python: {self.checked}"
 
 
+def _display(value):
+    """Сохранить само число даже при отказе десятичного форматирования."""
+    try:
+        return str(value)
+    except ValueError:
+        return hex(value)
+
+
 @dataclass
 class _Case:
     fn: Node
@@ -29,7 +37,9 @@ class _Case:
     expected: object = None
 
     def label(self):
-        return f"{self.origin} {self.fn.name}{self.args}"
+        args = ", ".join(_display(x) for x in self.args)
+        suffix = "," if len(self.args) == 1 else ""
+        return f"{self.origin} {self.fn.name}({args}{suffix})"
 
 
 def _unique(pairs):
@@ -118,9 +128,9 @@ def _plan(doc, cases, functions):
             except ContractError as exc:
                 failure = str(exc)
             if mismatch or failure:
-                prefix = f"spec.md ожидает {case.expected}, " if mismatch else ""
+                prefix = f"spec.md ожидает {_display(case.expected)}, " if mismatch else ""
                 suffix = f", {failure}" if failure else ""
-                raise ContractError(f"{prefix}Linza вернула {value}{suffix}")
+                raise ContractError(f"{prefix}Linza вернула {_display(value)}{suffix}")
         except ContractError as exc:
             raise ContractError(f"{case.label()}: {exc}") from exc
         yield case, value
@@ -152,13 +162,13 @@ def verify(document: Document, *, allow_exec=False, timeout=None) -> Report:
         try:
             actual = observe(document.source, case.fn.name, list(case.args), allow_exec=allow_exec, timeout=timeout)
             if type(actual) is not type(expected):
-                raise ObservationError(f"тип {type(actual).__name__}, получено {actual}")
+                raise ObservationError(f"тип {type(actual).__name__}, получено {_display(actual)}")
             line = violated(case.fn, "ensures", dict(_environment(case), result=actual))
             if line is not None:
-                raise ObservationError(f"получено {actual}, нарушено ensures, строка {line}")
+                raise ObservationError(f"получено {_display(actual)}, нарушено ensures, строка {line}")
             if actual != expected:
-                raise ObservationError(f"получено {actual}")
+                raise ObservationError(f"получено {_display(actual)}")
         except (ObservationError, ContractError) as exc:
-            return Report(False, f"{case.label()}: ожидалось {expected}, "
+            return Report(False, f"{case.label()}: ожидалось {_display(expected)}, "
                           f"Python ({document.source}): {exc}", count)
     return Report(True, "Совпадение на проверенных входах", size)

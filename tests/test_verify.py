@@ -41,6 +41,35 @@ class VerifyTests(unittest.TestCase):
         self.spec.write_text(f"# Правило\n```linza-examples\n{row}\n```\n", encoding="utf-8")
         return parse_file(self.model)
 
+    def test_large_integer_observation_and_diagnostics(self):
+        # The source contains only small literals. The result has 8193 digits.
+        model = ('linza 1\nmodule shop "M"\nfn f(x: int) -> int "Scale"\n  let a0 = 10\n'
+                 + "".join(f"  let a{i} = a{i - 1} * a{i - 1}\n" for i in range(1, 14))
+                 + "  return x * a13\n")
+        row = '{"fn":"shop.f","args":[0],"expect":0}'
+        doc = self.prepare("def f(x): return x * 10**8192", row, model)
+        report = verify(doc, allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+        self.source.write_text("def f(x): return 0", encoding="utf-8")
+        failure = verify(doc, allow_exec=True)
+        self.assertFalse(failure.ok)
+        self.assertEqual(failure.checked, 1)
+        self.assertIn("f(1,)", failure.message)
+        self.assertIn("получено 0", failure.message)
+        self.assertIn("ожидалось", failure.message)
+
+    def test_large_integer_arguments_keep_their_sort(self):
+        from linza._observe import observe
+
+        self.source.write_text(
+            "def f(x, flag):\n"
+            "    assert type(x) is int and type(flag) is bool\n"
+            "    return -x if flag else x\n", encoding="utf-8")
+        n = 10**8192
+        for flag in (False, True):
+            self.assertEqual(observe(self.source, "f", [-n, flag], allow_exec=True),
+                             n if flag else -n)
+
     def test_without_consent(self):
         doc = self.prepare()
         with patch("linza._observe.subprocess.run") as run:

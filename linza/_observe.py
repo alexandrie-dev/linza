@@ -14,7 +14,8 @@ class ObservationError(Exception):
 _WORKER = """
 import contextlib, json, os, sys, types
 
-path, name, args = json.load(sys.stdin)
+path, name, encoded = json.load(sys.stdin)
+args = [int(x, 16) if type(x) is str else x for x in encoded]
 # Перенаправление sys.stdout само по себе пропускает os.write(1, ...).
 channel = os.fdopen(os.dup(1), "w", encoding="ascii")
 phase = "загрузка"
@@ -47,7 +48,7 @@ try:
     if kind is not int and kind is not bool:
         reply = [False, 'тип ответа ' + kind.__name__]
     else:
-        reply = [True, result]
+        reply = [True, hex(result) if kind is int else result]
     print(json.dumps(reply), file=channel)
 except BaseException as exc:
     print(json.dumps([False, phase + ': ' + type(exc).__name__ + ': ' + str(exc)]), file=channel)
@@ -59,10 +60,15 @@ finally:
 def observe(path: Path, name: str, args: list, *, allow_exec: bool, timeout=None):
     if allow_exec is not True:
         raise ObservationError("требуется явное разрешение --allow-exec")
+    # В канале Linza 1 логические значения остаются bool, целые идут
+    # строками в основании 16. Десятичный предел JSON не сужает результат.
+    if any(type(x) is not int and type(x) is not bool for x in args):
+        raise ObservationError("ожидаются аргументы int или bool")
+    encoded = [hex(x) if type(x) is int else x for x in args]
     try:
         process = subprocess.run(
             [sys.executable, "-I", "-B", "-S", "-c", _WORKER],
-            input=json.dumps([str(path.absolute()), name, args]).encode("ascii"),
+            input=json.dumps([str(path.absolute()), name, encoded]).encode("ascii"),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
@@ -70,6 +76,8 @@ def observe(path: Path, name: str, args: list, *, allow_exec: bool, timeout=None
         if process.returncode:
             raise ObservationError(f"код завершения процесса {process.returncode}")
         ok, value = json.loads(process.stdout)
+        if ok is True and type(value) is str:
+            value = int(value, 16)
     except subprocess.TimeoutExpired as exc:
         raise ObservationError(f"нет ответа за {exc.timeout} с") from exc
     except OverflowError as exc:
