@@ -1,28 +1,73 @@
-<p align="center">
-  <img src="docs/assets/lemma.png" width="160" height="160" alt="Lemma, the Linza mascot, perched on a capital L">
-</p>
-
-<h1 align="center">Linza</h1>
+<h1 align="center">
+  <img src="docs/assets/linza-ink.png" width="100%" alt="Linza. See the logic behind the code. Lemma the lemur finishes the lettering with a fountain pen.">
+</h1>
 
 <p align="center">
-  <strong>A language for describing and checking how programs make decisions.</strong>
+  <strong>Linza is a language for writing and checking the rules behind Python code.</strong>
 </p>
 
 <p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="#event-traces">Event traces</a> ·
-  <a href="#coding-agents">Coding agents</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#quickstart"><img src="docs/assets/contents/quickstart.svg" alt="Quickstart"></a>
+  <a href="#how-it-works"><img src="docs/assets/contents/how-it-works.svg" alt="Language"></a>
+  <a href="#event-traces"><img src="docs/assets/contents/event-traces.svg" alt="Traces"></a>
+  <a href="#coding-agents"><img src="docs/assets/contents/coding-agents.svg" alt="Agents"></a>
+  <a href="#documentation"><img src="docs/assets/contents/documentation.svg" alt="Docs"></a>
+  <a href="BIBLE.md"><img src="docs/assets/contents/book.svg" alt="Read the Linza book"></a>
 </p>
 
-Linza puts a readable `.linza` model between `spec.md` and your source code.
-Start with a function's contract, zoom in on one decision, then follow it to the
-implementation. You can write the model before coding or reconstruct it from existing code.
+<p align="center">
+  <a href="examples/shop/pricing/linza/discount.linza">
+    <picture>
+      <source media="(max-width: 640px)" srcset="docs/assets/discount-mobile.svg">
+      <img src="docs/assets/discount.svg" width="100%" alt="Add the equals sign to change &gt; to &gt;=. The discount at exactly 100 kopecks changes from 0 to 10. Totals of 99 and 109 are unaffected.">
+    </picture>
+  </a>
+</p>
 
-The [shop example](examples/shop/README.md) offers a 10% discount.
-**Does an order of exactly 100 kopecks qualify?**
+<p align="center">
+  <strong>Does a total of 100 qualify?</strong><br>
+  Add <code>=</code> and the price drops from 100 to 90 kopecks.<br><br>
+  <a href="examples/shop/pricing/spec.md">Requirement</a> &nbsp;→&nbsp;
+  <a href="examples/shop/pricing/linza/discount.linza#L8">Linza model</a> &nbsp;→&nbsp;
+  <a href="examples/shop/pricing/discount.py">Python code</a>
+</p>
 
-[Requirement](examples/shop/spec.md) → [Linza model](examples/shop/pricing/linza/discount.linza) → [Python implementation](examples/shop/pricing/discount.py)
+## Quickstart
+
+The [CLI](linza/) runs on **Python 3.10+** using only the standard library. Run these commands in a POSIX shell with Git installed.
+
+```sh
+git clone https://github.com/alexandrie-dev/linza.git
+cd linza
+model=examples/shop/pricing/linza/discount.linza
+python3 -m linza check "$model"
+python3 -m linza zoom "$model" --focus discount.choose --depth 4
+```
+
+Look for `total >= 100` in the output. The [shop](examples/shop/README.md) offers 10% off starting at 100 kopecks. The equals sign includes the first qualifying order.
+
+*The illustrations use English labels. The CLI messages, bundled examples and book are in Russian.*
+
+<details>
+<summary><strong>Reproduce the mistake without editing any files</strong></summary>
+
+Run the regression test in a trusted checkout. It changes the comparison in a temporary copy and checks that Linza reports both the failed example and the broken contract before calling the shop's Python function.
+
+```sh
+python3 -m unittest -v tests.test_workflow_shop.ShopWorkflow.test_hidden_tariff_change
+```
+
+The test passes when Linza catches the error. The model still passes a static check because both comparisons are legal.
+
+</details>
+
+## How it works
+
+Start with a requirement, or work backwards from an existing Python function. The `.linza` file connects the two. It records the inputs, the promised result and the steps that produce it.
+
+### Zoom in on one decision
+
+A `fn` describes a pure function over integers and booleans. Here is the English version of the discount model.
 
 ```linza
 linza 1
@@ -38,12 +83,59 @@ fn discount(total: int) -> int "Discount in kopecks"
       return 0
 ```
 
-**Yes.** The `>=` in `choose` includes 100, so the customer saves 10 and pays 90.
-The contract makes that decision testable. `requires` limits the inputs to nonnegative
-totals. The two `ensures` clauses specify the discount on either side of the threshold.
+`requires` limits the inputs to nonnegative totals. The two `ensures` clauses specify the answer on either side of the threshold. The named step `choose` shows how the function reaches that answer.
+
+```sh
+python3 -m linza zoom "$model" --depth 1                         # Signature
+python3 -m linza zoom "$model" --focus discount --depth 2        # Contract
+python3 -m linza zoom "$model" --focus discount.choose --depth 4 # Branches
+```
+
+Each view includes source locations. Switching views leaves the files untouched.
+
+### Generate or verify Python
+
+| Question | Command | What it checks |
+| --- | --- | --- |
+| Is the model well formed? | `check` | Syntax, names, types and return paths |
+| Does the file match the generator? | `generate --check` | Byte-for-byte equality |
+| Does the implementation follow the rule? | `verify --allow-exec` | Results, types and contracts on examples and additional inputs |
+
+```sh
+python3 -m linza generate "$model"          # Preview Python
+python3 -m linza generate "$model" --check  # Compare with discount.py
+```
+
+The [local specification](examples/shop/pricing/spec.md) includes this case in a `linza-examples` block.
+
+```json
+{"fn":"discount.discount","args":[100],"expect":10}
+```
+
+Linza checks the model against the examples and probes values around boundaries. If the model passes, it can compare those answers with the Python function, even when the code is handwritten.
+
+> [!WARNING]
+> Use `--allow-exec` only with trusted code. It runs the project's Python files and imports with your permissions.
+
+```sh
+python3 -m linza verify "$model" --allow-exec
+```
+
+For this model, all **10 inputs** agree. A passing run establishes agreement on those inputs only.
 
 <details>
-<summary>What changes if the shop switches from “at least 100” to “more than 100”?</summary>
+<summary><strong>Check the model without running the implementation</strong></summary>
+
+```sh
+python3 -m linza verify "$model"
+```
+
+Even when the model agrees with the examples, this exits with status 1 because the implementation check is still pending. Use `check` for a standalone static check.
+
+</details>
+
+<details>
+<summary><strong>Change the discount policy deliberately</strong></summary>
 
 | Order total | Due with `>= 100` | Due with `> 100` |
 | ---: | ---: | ---: |
@@ -51,85 +143,21 @@ totals. The two `ensures` clauses specify the discount on either side of the thr
 | **100** | **90** | **100** |
 | 101 | 91 | 91 |
 
-Changing only the branch to `total > 100` gives a discount of 0 at the threshold.
-That contradicts both the contract and the [example for 100](examples/shop/pricing/spec.md).
-If the shop approves the new rule, update the requirement, examples, both `ensures`
-clauses and the branch together. Then compare the implementation and rerun the tests.
-
-</details>
-
-## Quickstart
-
-The CLI runs from the repository root with **Python 3.10+** and the standard library.
-The commands below use Git and a POSIX shell. The example above uses English labels.
-The bundled examples, CLI messages and detailed guides are in Russian.
-
-```sh
-git clone https://github.com/alexandrie-dev/linza.git
-cd linza
-model=examples/shop/pricing/linza/discount.linza
-python3 -m linza check "$model"
-python3 -m linza zoom "$model" --depth 1
-python3 -m linza zoom "$model" --focus discount --depth 2
-python3 -m linza zoom "$model" --focus discount.choose --depth 4
-```
-
-The three views show the function signature, its contract, then both branches of
-`choose`. Run the first `zoom` command again to collapse the view. Each view includes
-source locations and leaves the files untouched.
-
-### Generate and check Python
-
-Linza 1 generates Python for pure functions (`fn`) over integers and booleans.
-Preview the code, then compare it byte for byte with the file in the repository.
-
-```sh
-python3 -m linza generate "$model"
-python3 -m linza generate "$model" --check
-```
-
-A handwritten function can behave identically even if its source differs.
-Use `verify` to compare the implementation with the model. It reads examples from
-`linza-examples` blocks in the [local spec.md](examples/shop/pricing/spec.md)
-and probes additional inputs around boundaries in the model.
-
-The example that catches a change from `>=` to `>` fits on one line.
-
-```json
-{"fn":"discount.discount","args":[100],"expect":10}
-```
-
-**Only use `--allow-exec` with code you trust.** It runs the project's Python code
-with your permissions.
-
-```sh
-python3 -m linza verify "$model" --allow-exec
-```
-
-For this example, Linza checks 10 inputs. A successful run means Python returned
-the expected types and values and satisfied the contract on those inputs.
-It gives no guarantee for other inputs.
-
-<details>
-<summary>Check the model without running project code</summary>
-
-```sh
-python3 -m linza verify "$model"
-```
-
-Linza evaluates the model against the examples and additional inputs. Even when
-they agree, the command exits with status 1 because the implementation check is
-still pending. Use `check` for a standalone static check of names, types and return paths.
+If the shop approves the new threshold, change the requirement, examples, both guarantees and the branch together. Then compare the implementation and rerun the tests.
 
 </details>
 
 ## Event traces
 
-Should a chat app save a partial reply if the connection drops?
-The [chat requirement](examples/chat/spec.md) says to keep the visible text, warn
-the user and leave history unchanged. A [`flow` model](examples/chat/linza/message.linza)
-describes the order of those actions. A `flow` uses plain language for conditions
-and supports trace checking. Python generation is available only for `fn`.
+**Should a chat app save a partial reply if the connection drops?** The [chat requirement](examples/chat/spec.md) says to keep the visible text, warn the user and leave history unchanged.
+
+A [`flow` model](examples/chat/linza/message.linza) describes the order of events. When the input contains text, the handler requests a reply, shows zero or more chunks, then either saves the reply or warns the user.
+
+<p align="center">
+  <a href="examples/chat/linza/message.linza"><img src="docs/assets/reply-trace.svg" width="100%" alt="After request, show can repeat zero or more times. The final event must be save or warn. A save after warn is invalid."></a>
+</p>
+
+The conditions in `flow` are written in plain language. Only `fn` supports Python generation.
 
 ```sh
 chat=examples/chat/linza/message.linza
@@ -137,16 +165,54 @@ python3 -m linza zoom "$chat" --focus send.receive --depth 6
 python3 -m linza trace "$chat" send request show warn
 ```
 
-The trace passes. Append `save` after `warn` and Linza rejects the fourth event.
-`trace` checks event order only. The [application test](tests/test_flow.py) simulates
-a broken connection to check which branch the [handler](examples/chat/message.py)
-takes and what it saves.
+| Observed events | Verdict |
+| --- | --- |
+| `request → show → save` | Accepted. This is the completion path. |
+| `request → show → warn` | Accepted. This is the interruption path. |
+| `request → show → warn → save` | Rejected at event 4. A warning ends this path. |
+
+`trace` checks event order only. The [application test](tests/test_flow.py) simulates a broken connection to check the [handler](examples/chat/message.py) and what it saves.
+
+<details>
+<summary><strong>Find the shortest trace that distinguishes two models</strong></summary>
+
+Suppose a change labels a broken connection as a completed reply. This example changes the model in memory and compares the possible return labels for each event sequence.
+
+```python
+from pathlib import Path
+from linza import parse
+from linza.flow import distinguish
+
+path = Path("examples/chat/linza/message.linza")
+source = path.read_text(encoding="utf-8")
+before = parse(source, path)
+after = parse(source.replace('return "Обрыв"', 'return "Готово"'), path)
+
+print(distinguish(before, after, "send"))                         # ('request', 'warn')
+print(distinguish(before, after, "send", compare_returns=False))  # None
+```
+
+Both versions accept the same event sequences. The shortest one with different return labels is `request → warn`. See [how the comparison works](docs/python/flow.md).
+
+</details>
+
+## Coding agents
+
+Use the [Linza skill](skills/linza/SKILL.md) to draft a model from a requirement or recover a decision from code. Copy the entire [skill directory](skills/linza/), including its references, into the target project. The CLI runs separately.
+
+| Agent | Project directory |
+| --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/linza/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/linza/` |
+| [GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference) | `.github/skills/linza/` |
+
+After [setting up the skill](docs/skill.md), try this in the Linza repository.
+
+> Read `examples/shop/spec.md`. Expand only the discount decision. Show me the smallest order where `>` and `>=` give different results. Point to the contract and the corresponding Python branch. Leave the files unchanged.
 
 ## Project layout
 
-Each source directory keeps its own models in a `linza/` subdirectory.
-For functions, the CLI pairs each model with a Python file of the same name
-and reads examples from the local `spec.md`.
+Each source directory has its own `linza/` folder. For functions, the CLI pairs the model with the Python file of the same name and reads examples from the local `spec.md`.
 
 ```text
 examples/shop/
@@ -161,10 +227,10 @@ examples/shop/
         └── discount.linza
 ```
 
-The repository's top-level [`linza/`](linza/) contains the CLI itself.
+The top-level [`linza/`](linza/) in this repository contains the CLI itself.
 
 <details>
-<summary>Check the layout, write generated code and run the tests</summary>
+<summary><strong>Check the layout, write generated code and run the tests</strong></summary>
 
 ```sh
 python3 -m linza layout examples/shop
@@ -172,11 +238,9 @@ python3 -m linza parse "$model"
 python3 -m linza generate "$model" --write
 ```
 
-`--write` creates a missing file, leaves an identical file untouched and refuses
-to overwrite a file that differs. Review the differences and merge approved
-changes by hand to preserve local edits.
+`--write` creates a missing file, leaves an identical file untouched and refuses to overwrite a file that differs. Review differences and merge approved changes by hand to preserve local edits.
 
-Run the remaining checks only in a trusted checkout. Both commands execute project code.
+Run these checks only in a trusted checkout. Both commands execute project code.
 
 ```sh
 python3 -m linza verify examples/shop/linza/checkout.linza --allow-exec
@@ -185,30 +249,19 @@ python3 -m unittest discover -v
 
 </details>
 
-## Coding agents
-
-The [Linza skill](skills/linza/SKILL.md) helps an agent turn a requirement into a
-model or reconstruct one from existing code. To [set up the skill](docs/skill.md),
-copy the entire [`skills/linza/`](skills/linza/) directory, including its references,
-to the matching path in your project. The CLI runs separately.
-
-| Agent | Project path |
-| --- | --- |
-| [Codex](https://learn.chatgpt.com/docs/build-skills) | `.agents/skills/linza/` |
-| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/linza/` |
-| [GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference) | `.github/skills/linza/` |
-
-Try this request in the Linza repository after loading the skill.
-
-> Read `examples/shop/spec.md`. Expand only the discount decision. Show me the
-> smallest order where `>` and `>=` give different results. Point to the contract
-> and the corresponding Python branch. Leave the files unchanged.
-
 ## Documentation
 
-| Topic | Resources |
+**[The Linza 1 book](BIBLE.md)** covers the language rules and the reasoning behind them. The six Python chapters pair each question with a worked example.
+
+| Chapter | Question |
 | --- | --- |
-| Language | [First module](docs/core.md) · [Linza 1 reference](BIBLE.md) · [Grammar](docs/grammar.ebnf) |
-| Behavior | [Contracts and verification](docs/contracts.md) · [Flows and traces](docs/scenarios.md) |
-| Implementation | [Python generation](docs/translation.md) · [Checkout model](examples/shop/linza/checkout.linza) · [Checkout code](examples/shop/checkout.py) |
-| Design notes | [Syntax](docs/research/syntax.md) · [Parsing and zoom](docs/research/parser.md) · [Translation](docs/research/translator.md) · [Verification](docs/research/verifier.md) · [Agent skill](docs/research/skill.md) |
+| [01 · Language](docs/python/language.md) | Which names are visible after a branch returns? |
+| [02 · Logic](docs/python/logic.md) | When is it safe to reorder conditions? |
+| [03 · Choice](docs/python/choice.md) | Can you move a check ahead of an early return? |
+| [04 · Python](docs/python/python.md) | How do you translate a decision in either direction? |
+| [05 · Contracts](docs/python/contracts.md) | What does a successful check establish? |
+| [06 · Automata](docs/python/flow.md) | Which event sequence distinguishes two versions? |
+
+**Reference** · [First module](docs/core.md) · [Grammar](docs/grammar.ebnf) · [Contracts](docs/contracts.md) · [Scenarios](docs/scenarios.md) · [Translation](docs/translation.md) · [Checkout model](examples/shop/linza/checkout.linza) · [Checkout code](examples/shop/checkout.py)
+
+**Design notes** · [Syntax](docs/research/syntax.md) · [Parsing and zoom](docs/research/parser.md) · [Translation](docs/research/translator.md) · [Verification](docs/research/verifier.md) · [Agent skill](docs/research/skill.md)
