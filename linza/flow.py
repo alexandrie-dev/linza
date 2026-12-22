@@ -68,14 +68,8 @@ def check_flow(flow, ports, bind, fail):
         fail(flow, f"не все пути {flow.name} завершаются return")
 
 
-def check_trace(doc, name, events):
-    """Сверить полный журнал вызова с допустимыми путями. Успех или LinzaError."""
-    from .semantic import check
-
-    check(doc)
-    flow = next((n for n in doc.nodes if n.kind == "flow" and n.name == name), None)
-    if flow is None:
-        raise LinzaError(doc.path, doc.line, f"не найден flow {name}")
+def _compile(flow):
+    """Начальное замыкание, видимые переходы и шаг из замкнутого множества."""
     # Номера строк служат состояниями. 0 — выход. Переход без события
     # открывает все возможные ветви до следующего наблюдаемого шага.
     empty = defaultdict(set)
@@ -108,16 +102,31 @@ def check_trace(doc, name, events):
                 if dest not in states:
                     pending.append(dest)
                     states.add(dest)
-        return states
+        return frozenset(states)
 
-    states = closure({compile_block(flow.children, 0)})
+    def advance(states, event):
+        return closure({action[s][1] for s in states if s in action and action[s][0] == event})
+
+    start = closure({compile_block(flow.children, 0)})
+    return start, action, advance
+
+
+def check_trace(doc, name, events):
+    """Сверить полный журнал вызова с допустимыми путями. Успех или LinzaError."""
+    from .semantic import check
+
+    check(doc)
+    flow = next((n for n in doc.nodes if n.kind == "flow" and n.name == name), None)
+    if flow is None:
+        raise LinzaError(doc.path, doc.line, f"не найден flow {name}")
+    states, action, advance = _compile(flow)
     count = 0
     for event in events:
         count += 1
-        next_states = {action[s][1] for s in states if s in action and action[s][0] == event}
+        next_states = advance(states, event)
         if not next_states:
             break
-        states = closure(next_states)
+        states = next_states
     else:
         if 0 in states:
             return

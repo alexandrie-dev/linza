@@ -12,21 +12,40 @@ class ObservationError(Exception):
 
 # Передаём данные через stdin. В строку программы ничего не подставляется.
 _WORKER = """
-import contextlib, json, os, runpy, sys
+import contextlib, json, os, sys, types
 
 path, name, args = json.load(sys.stdin)
-sys.path.insert(0, os.path.dirname(path))
+phase = "загрузка"
 try:
     with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
-        namespace = runpy.run_path(path)
-        result = namespace[name](*args)
+        # run_path импортирует pkgutil уже с изменённым sys.path.
+        # Компилируем только указанный файл до подключения соседей.
+        with open(path, 'rb') as source:
+            code = compile(source.read(), path, 'exec')
+        module = types.ModuleType('<run_path>')
+        namespace = vars(module)
+        namespace.update(__file__=path, __cached__=None, __package__='')
+        sys.path.insert(0, os.path.dirname(path))
+        previous = sys.argv[0]
+        sys.argv[0] = path
+        sys.modules['<run_path>'] = module
+        try:
+            exec(code, namespace)
+        finally:
+            sys.modules.pop('<run_path>', None)
+            sys.argv[0] = previous
+        phase = "поиск функции"
+        function = namespace[name]
+        phase = "вызов"
+        result = function(*args)
+    phase = "передача ответа"
     if type(result) not in (int, bool):
         reply = [False, 'тип ответа ' + type(result).__name__]
     else:
         reply = [True, result]
     print(json.dumps(reply))
 except BaseException as exc:
-    print(json.dumps([False, type(exc).__name__ + ': ' + str(exc)]))
+    print(json.dumps([False, phase + ': ' + type(exc).__name__ + ': ' + str(exc)]))
 """
 
 

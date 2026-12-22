@@ -1,5 +1,6 @@
 import contextlib
 import io
+from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
@@ -61,6 +62,41 @@ class GrammarTests(unittest.TestCase):
                      "  return (1 + 2", "  return x.y"]:
             with self.subTest(body=body), self.assertRaisesRegex(LinzaError, r"shop.linza:[45]:"):
                 parse(HEADER + body, "shop.linza")
+
+    def test_signature_spaces(self):
+        for space in ("\u00a0", "\u2003", "\u2028"):
+            header = HEADER.replace("Цена #1", "Цена" + space + "#1")
+            for params in ("", "  ", "x: int"):
+                source = header.replace("x: int", params) + "  return 0"
+                doc = parse(source)
+                check(doc)
+                self.assertEqual(doc.nodes[0].text, "Цена" + space + "#1")
+                broken = source.replace("sale(", "sale(" + space)
+                with self.subTest(space=space, params=params), self.assertRaises(LinzaError) as err:
+                    parse(broken)
+                self.assertEqual(err.exception.line, 3)
+                self.assertIn(f"U+{ord(space):04X}", err.exception.message)
+
+    def test_structural_paths(self):
+        for left, right, tail, wrapped in product((False, True), repeat=4):
+            with self.subTest(left=left, right=right, tail=tail, wrapped=wrapped):
+                lines = ["if True", "  return x" if left else "  let y = x",
+                         "else", "  return x" if right else "  let y = x"]
+                if wrapped:
+                    lines = ['step choose "Выбор"'] + ["  " + line for line in lines]
+                if tail:
+                    lines.append("return x")
+                doc = parse(HEADER + "\n".join("  " + line for line in lines))
+                # Оракул перечисляет пути, в том числе ветвь else при if True.
+                paths = [[branch] + ([True] if tail else []) for branch in (left, right)]
+                if all(True in path[:-1] for path in paths):
+                    with self.assertRaisesRegex(LinzaError, "недостижимая строка"):
+                        check(doc)
+                elif any(True not in path for path in paths):
+                    with self.assertRaisesRegex(LinzaError, "не все пути"):
+                        check(doc)
+                else:
+                    check(doc)
 
     def test_scopes(self):
         check(parse(HEADER + '  step calc "Расчёт"\n    let y = x\n  return y'))

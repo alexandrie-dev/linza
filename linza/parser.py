@@ -201,7 +201,10 @@ class _Parser:
                 name, params, typ, raw = self.match(
                     rf"({NAME}) *\(([^()]*)\) *-> *{TYPE} +(.+)", 'имя(параметры) -> тип "описание"')
                 node = Node("fn", self.line, name, self.description(raw), typ)
-                if params.strip():
+                for char in params:
+                    if char != " " and char.isspace():
+                        raise self.error(f"в параметрах замените U+{ord(char):04X} обычным пробелом")
+                if params.strip(" "):
                     for param in params.split(","):
                         m = re.fullmatch(rf" *({NAME}) *: *{TYPE} *", param)
                         if not m:

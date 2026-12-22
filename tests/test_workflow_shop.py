@@ -20,7 +20,7 @@ class ShopWorkflow(unittest.TestCase):
 
     def cli(self, *args, success=True):
         proc = subprocess.run(
-            [sys.executable, "-m", "linza", *args], cwd=ROOT,
+            [sys.executable, "-B", "-m", "linza", *args], cwd=ROOT,
             capture_output=True, text=True, timeout=60,
         )
         output = proc.stdout + proc.stderr
@@ -57,6 +57,41 @@ class ShopWorkflow(unittest.TestCase):
             with self.subTest(total=total):
                 actual = discount(total)
                 self.assertEqual((actual, payable(total, actual)), (saving, price))
+
+    def test_discount_contract_and_checkout(self):
+        from examples.shop.checkout import payable
+        from examples.shop.pricing.discount import discount
+        from linza import parse_file
+        from linza._interpret import execute, violated
+        from linza.semantic import check
+
+        rates = parse_file(self.discount)
+        cash = parse_file(self.shop / "linza/checkout.linza")
+        check(rates)
+        check(cash)
+        rate, = rates.nodes
+        checkout = next(node for node in cash.nodes if node.name == "payable")
+        # Независимый счётчик полных десятков, без // и %.
+        tens = 0
+        next_ten = 10
+        for total in range(121):
+            if total == next_ten:
+                tens += 1
+                next_ten += 10
+            expected = 0 if total < 100 else tens
+            with self.subTest(total=total):
+                env = {"total": total}
+                self.assertIsNone(violated(rate, "requires", env))
+                allowed = [r for r in range(-1, 122)
+                           if violated(rate, "ensures", dict(env, result=r)) is None]
+                self.assertEqual(allowed, [expected])
+                self.assertEqual(execute(rate.children, env.copy()), expected)
+                saving = discount(total)
+                self.assertEqual(saving, expected)
+                args = dict(env, saving=saving)
+                self.assertIsNone(violated(checkout, "requires", args))
+                self.assertEqual(execute(checkout.children, args), total - expected)
+                self.assertEqual(payable(total, saving), total - expected)
 
     def test_existing_code(self):
         source = self.shop / "pricing/discount.py"

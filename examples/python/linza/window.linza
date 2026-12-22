@@ -1,0 +1,11 @@
+linza 1
+module window "Проверка позиции в окне"
+fn fits(offset: int, width: int, count: int) -> bool "Попадает ли позиция в одну из ячеек"
+  requires count >= 0
+  ensures width > 0 or not result
+  step locate "При выключенном окне не вычислять индекс"
+    if width <= 0
+      return False
+    else
+      let index = offset // width
+      return 0 <= index and index < count

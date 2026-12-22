@@ -162,3 +162,113 @@ fn f(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool) -> bool "Флаги �
             self.assertEqual(run.call_args.kwargs["timeout"], 1.5)
             verify(doc, allow_exec=True)
             self.assertIsNone(run.call_args.kwargs["timeout"])
+
+    def test_sibling_pkgutil_is_loaded_only_on_request(self):
+        model = '''linza 1
+module shop "Магазин"
+fn f() -> int "Значение"
+  return 1
+'''
+        row = '{"fn":"shop.f","args":[],"expect":1}'
+        sibling = self.root / "pkgutil.py"
+        sibling.write_text("raise RuntimeError('unrequested')", encoding="utf-8")
+        (self.root / "helper.py").write_text("n = 1", encoding="utf-8")
+        doc = self.prepare("from helper import n\ndef f(): return n", row, model)
+        report = verify(doc, allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+        sibling.write_text("n = 1", encoding="utf-8")
+        doc = self.prepare("def f():\n    from pkgutil import n\n    return n", row, model)
+        report = verify(doc, allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+
+    def test_same_exception_in_different_phases(self):
+        for code, phase in [
+            ("raise ValueError()", "загрузка"),
+            ("def discount(x): raise ValueError()", "вызов"),
+            ("pass", "поиск функции"),
+        ]:
+            with self.subTest(phase):
+                report = verify(self.prepare(code), allow_exec=True)
+                self.assertFalse(report.ok)
+                self.assertEqual(report.checked, 0)
+                self.assertIn(phase + ":", report.format())
+
+    def test_equivalent_conditions_change_probes(self):
+        from linza._interpret import probes
+        model = '''linza 1
+module shop "Магазин"
+fn f(x: int) -> int "Тождество"
+  return x
+'''
+        row = '{"fn":"shop.f","args":[0],"expect":0}'
+        mutant = "def f(x): return x + (x == -4)"
+        extended = model.replace("  return", "  ensures True or result == 3\n  return")
+        for version, domain, ok in [
+            (model, {0, 1, -1}, True),
+            (extended, set(range(-4, 5)), False),
+        ]:
+            doc = self.prepare(mutant, row, version)
+            self.assertEqual(set(probes(doc.nodes[0])), {(n,) for n in domain})
+            report = verify(doc, allow_exec=True)
+            self.assertEqual(report.ok, ok, report.format())
+            if not ok:
+                self.assertIn("проба f(-4,)", report.format())
+                self.assertIn("получено -3", report.format())
+            fixed = row + '\n{"fn":"shop.f","args":[-4],"expect":-4}'
+            report = verify(self.prepare(mutant, fixed, version), allow_exec=True)
+            self.assertFalse(report.ok)
+            self.assertIn("spec.md:4", report.format())
+
+    def test_false_precondition_skips_probe_but_error_blocks_all_calls(self):
+        guarded = MODEL.replace("  requires total >= 0",
+                                "  requires total != 0\n  requires 100 // total >= 0")
+        report = verify(self.prepare(model=guarded), allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+        for model, row, message in [
+            (guarded, ROW.replace("[100]", "[0]"), "пример нарушает requires"),
+            (guarded.replace("  requires total != 0\n", ""), ROW, "проба discount(0,)"),
+        ]:
+            with self.subTest(message), patch("linza.verify.observe") as run:
+                report = verify(self.prepare(model=model, row=row), allow_exec=True)
+                run.assert_not_called()
+                self.assertFalse(report.ok)
+                self.assertIn(message, report.format())
+
+    def test_finite_integer_interval_can_hide_interior_mutation(self):
+        model = '''linza 1
+module shop "Магазин"
+fn f(x: int) -> int "Тождество"
+  requires 0 <= x and x <= 10
+  return x
+'''
+        row = '{"fn":"shop.f","args":[0],"expect":0}'
+        mutant = "def f(x): return x + (x == 5)"
+        report = verify(self.prepare(mutant, row, model), allow_exec=True)
+        self.assertTrue(report.ok, report.format())
+        self.assertEqual(report.checked, 4)
+        exhaustive = "\n".join(
+            f'{{"fn":"shop.f","args":[{x}],"expect":{x}}}' for x in range(11)
+        )
+        report = verify(self.prepare(mutant, exhaustive, model), allow_exec=True)
+        self.assertFalse(report.ok)
+        self.assertEqual(report.checked, 5)
+        self.assertIn("ожидалось 5", report.format())
+        self.assertIn("получено 6", report.format())
+
+    def test_reordering_requires_changes_outcome_with_identical_candidates(self):
+        from linza._interpret import probes
+        row = '{"fn":"shop.discount","args":[1],"expect":0}'
+        guards = ("total != 0", "10 // total > 1")
+        candidates = []
+        with patch("linza.verify.observe") as run:
+            for order, message in [(guards, "согласованы на 2 входах"),
+                                   (guards[::-1], "проба discount(0,)")]:
+                model = MODEL.replace("total >= 0", "\n  requires ".join(order))
+                doc = self.prepare(row=row, model=model)
+                candidates.append(set(probes(doc.nodes[0])))
+                report = verify(doc)
+                self.assertIn(message, report.format())
+            run.assert_not_called()
+        self.assertEqual(*candidates)
+        self.assertEqual(candidates[0] & {(n,) for n in range(1, 6)}, {(1,), (2,)})
+        self.assertIn("строка 4, requires", report.format())

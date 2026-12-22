@@ -10,19 +10,29 @@ from .parser import parse_file
 from .semantic import check
 
 
-def _expr(expr: Expr) -> str:
+# Только эти группы допускают снятие скобок слева без цепочки сравнений.
+_LEFT_GROUPS = (("+", "-"), ("*", "//", "%"), ("and",), ("or",))
+
+
+def _expr(expr: Expr, compact=False, parent=None) -> str:
     if expr.op in ("int", "bool", "name"):
         return str(expr.value)
     if len(expr.args) == 1 and expr.op in ("not", "-"):
         prefix = "not " if expr.op == "not" else "-"
-        return f"({prefix}{_expr(expr.args[0])})"
+        return f"({prefix}{_expr(expr.args[0], compact)})"
     if expr.op in ("+", "-", "*", "//", "%", "and", "or", "==", "!=", "<", ">", "<=", ">="):
         left, right = expr.args
-        return f"({_expr(left)} {expr.op} {_expr(right)})"
+        value = f"{_expr(left, compact, expr.op)} {expr.op} {_expr(right, compact)}"
+        if compact and any(parent in group and expr.op in group for group in _LEFT_GROUPS):
+            return value
+        return f"({value})"
     raise ValueError(f"неподдерживаемая операция {expr.op}")
 
 
-def _render(doc):
+def _render(doc, compact=False):
+    def expression(node):
+        return _expr(node.expr, compact)
+
     lines = ["# Linza 1 — Python 3", "import builtins as _py"]
 
     def ref(node):
@@ -38,7 +48,7 @@ def _render(doc):
 
     def guard(node, indent):
         error = "ValueError" if node.kind == "requires" else "AssertionError"
-        lines.append(f"{indent}if not {_expr(node.expr)}:  # {ref(node)}")
+        lines.append(f"{indent}if not {expression(node)}:  # {ref(node)}")
         lines.append(f'{indent}    raise _py.{error}("{ref(node)} {node.kind}")')
 
     def body(nodes, post, indent):
@@ -54,14 +64,14 @@ def _render(doc):
                 note(node, indent)
                 body(node.children, post, indent)
             elif node.kind == "let":
-                lines.append(f"{indent}{node.name} = {_expr(node.expr)}{mark}")
+                lines.append(f"{indent}{node.name} = {expression(node)}{mark}")
             elif node.kind == "if":
-                lines.append(f"{indent}if {_expr(node.expr)}:{mark}")
+                lines.append(f"{indent}if {expression(node)}:{mark}")
                 body(node.children, post, indent + "    ")
                 lines.append(f"{indent}else:{mark}")
                 body(node.otherwise, post, indent + "    ")
             elif node.kind == "return":
-                lines.append(f"{indent}result = {_expr(node.expr)}{mark}")
+                lines.append(f"{indent}result = {expression(node)}{mark}")
                 for condition in post:
                     guard(condition, indent)
                 lines.append(f"{indent}return result{mark}")
@@ -87,7 +97,14 @@ def _render(doc):
             lines.append(f'        raise _py.TypeError("{ref(node)} {name}: ожидается {typ}")')
         body(node.children, [n for n in node.children if n.kind == "ensures"], "    ")
     code = "\n".join(lines) + "\n"
-    compile(code, doc.name + ".py", "exec", dont_inherit=True)
+    try:
+        compile(code, doc.name + ".py", "exec", dont_inherit=True)
+    except SyntaxError:
+        # Полная расстановка скобок может превысить предел вложенности
+        # парсера Python. Сохраняем байты всех уже переводимых моделей.
+        if compact:
+            raise
+        return _render(doc, compact=True)
     return code
 
 
