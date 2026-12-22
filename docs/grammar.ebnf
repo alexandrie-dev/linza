@@ -1,0 +1,47 @@
+(* Linza 1. NL завершает значимую строку. IN и OUT обозначают
+   увеличение и уменьшение отступа на два пробела.
+   Строки комментариев и пустые строки не меняют глубину.
+   В конце файла закрыть строку и все оставшиеся блоки. *)
+file = "linza 1", NL, "module", id, title, NL, [ source ], declaration, { declaration } ;
+declaration = entity | framework | function | scenario ;
+entity = "entity", id, title, NL, IN, field, { field }, OUT ;
+field = "field", id, ":", id, title, NL ; (* Вне flow только int или bool. *)
+framework = "framework", id, title, NL, IN, port, { port }, OUT ;
+port = "port", id, title, NL ;
+function = "fn", id, "(", [ parameter, { ",", parameter } ], ")", "->", type, title, NL,
+           IN, [ binding ], { pre }, { post }, body, OUT ;
+parameter = id, ":", type ;
+type = "int" | "bool" ;
+binding = "uses", id, ".", id, NL ;
+pre = "requires", expr, NL ;
+post = "ensures", expr, NL ;
+body = statement, { statement } ;
+statement = "let", id, "=", expr, NL | "return", expr, NL
+          | "step", id, title, NL, block
+          | "if", expr, NL, block, "else", NL, block ;
+block = IN, body, OUT ;
+expr = conjunction, { "or", conjunction } ;
+conjunction = inversion, { "and", inversion } ;
+inversion = "not", inversion | comparison ;
+comparison = sum, [ ("==" | "!=" | "<" | "<=" | ">" | ">="), sum ] ;
+sum = product, { ("+" | "-"), product } ;
+product = factor, { ("*" | "//" | "%"), factor } ;
+factor = "-", factor | integer | "True" | "False" | id | "(", expr, ")" ;
+integer = "0" | nonzero, { digit } ;
+digit = "0" | nonzero ;
+nonzero = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+id = letter, { letter | digit | "_" } ;
+letter = ? ASCII A-Z или a-z ? ;
+title = ? строка JSON в двойных кавычках на одной строке с непробельным символом в значении ? ;
+
+(* Профиль flow. В модуле со scenario нет function.
+   Имена действий уникальны в пределах одного сценария. *)
+source = "source", title, NL ;
+scenario = "flow", id, title, NL, IN, [ binding ],
+           { "requires", title, NL }, { "ensures", title, NL }, actions, OUT ;
+actions = action, { action } ;
+action = "step", id, title, NL, [ group ]
+       | "if", title, NL, group, "else", NL, group
+       | "each", title, NL, group
+       | "return", title, NL ;
+group = IN, actions, OUT ;

@@ -1,0 +1,100 @@
+"""Два уровня каталогов, перенос навыка и сверка на реальной кассе."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOP = ROOT / "examples/shop"
+
+
+class ShopWorkflow(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.shop = shutil.copytree(SHOP, Path(temp.name) / "shop")
+        self.discount = self.shop / "pricing/linza/discount.linza"
+
+    def cli(self, *args, success=True):
+        proc = subprocess.run(
+            [sys.executable, "-m", "linza", *args], cwd=ROOT,
+            capture_output=True, text=True, timeout=60,
+        )
+        output = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0 if success else 1, output)
+        return output
+
+    def test_zoom_and_generate(self):
+        self.cli("layout", self.shop)
+        overview = self.cli("zoom", self.discount, "--depth", "1")
+        self.assertIn("fn discount", overview)
+        self.assertNotIn("step choose", overview)
+        detail = self.cli("zoom", self.discount, "--focus", "discount", "--depth", "4")
+        self.assertIn("step choose", detail)
+        self.assertIn("return 0", detail)
+        self.assertEqual(overview, self.cli("zoom", self.discount, "--depth", "1"))
+        for model in (self.shop / "linza/checkout.linza", self.discount):
+            source = model.parent.parent / (model.stem + ".py")
+            expected = source.read_bytes()
+            source.unlink()
+            self.cli("check", model)
+            self.cli("generate", model)
+            self.assertFalse(source.exists())
+            self.cli("generate", model, "--write")
+            self.assertEqual(expected, source.read_bytes())
+            self.cli("generate", model, "--check")
+            self.cli("verify", model, "--allow-exec")
+
+    def test_purchase(self):
+        from examples.shop.checkout import payable
+        from examples.shop.pricing.discount import discount
+
+        for total, saving, price in [(0, 0, 0), (99, 0, 99), (100, 10, 90),
+                                     (109, 10, 99), (110, 11, 99)]:
+            with self.subTest(total=total):
+                actual = discount(total)
+                self.assertEqual((actual, payable(total, actual)), (saving, price))
+
+    def test_existing_code(self):
+        source = self.shop / "pricing/discount.py"
+        source.write_text("def discount(total):\n    return 0 if total < 100 else total // 10\n",
+                          encoding="utf-8")
+        self.cli("verify", self.discount, "--allow-exec")
+        original = source.read_bytes()
+        self.cli("generate", self.discount, "--check", success=False)
+        self.cli("generate", self.discount, "--write", success=False)
+        self.assertEqual(source.read_bytes(), original)
+        source.write_text(source.read_text(encoding="utf-8").replace("< 100", "<= 100"),
+                          encoding="utf-8")
+        failure = self.cli("verify", self.discount, "--allow-exec", success=False)
+        self.assertIn("100", failure)
+        self.assertIn("discount", failure)
+
+        # Отдельный сценарий в копии. Владелец правила исключил равенство.
+        source.write_bytes(original)
+        spec = self.shop / "pricing/spec.md"
+        spec.write_text(
+            'Скидка только свыше 100 копеек.\n\n```linza-examples\n'
+            '{"fn":"discount.discount","args":[100],"expect":0}\n'
+            '{"fn":"discount.discount","args":[101],"expect":10}\n```\n',
+            encoding="utf-8")
+        revised = self.discount.read_text(encoding="utf-8").replace(
+            "total < 100", "total <= 100").replace("total >= 100", "total > 100")
+        self.discount.write_text(revised, encoding="utf-8")
+        self.cli("check", self.discount)
+        self.cli("verify", self.discount, "--allow-exec", success=False)
+        source.write_bytes(original.replace(b"< 100", b"<= 100"))
+        self.cli("verify", self.discount, "--allow-exec")
+
+    def test_portable_reference(self):
+        dest = shutil.copytree(ROOT / "skills/linza", self.shop / ".agents/skills/linza")
+        reference = (dest / "references/language.md").read_text(encoding="utf-8")
+        model = reference.split("```linza\n", 1)[1].split("```", 1)[0]
+        cases = reference.split("```linza-examples\n", 1)[1].split("```", 1)[0]
+        self.discount.write_text(model, encoding="utf-8")
+        (self.shop / "pricing/spec.md").write_text(
+            "```linza-examples\n" + cases + "```\n", encoding="utf-8")
+        self.cli("verify", self.discount, "--allow-exec")

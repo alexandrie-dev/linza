@@ -1,0 +1,11 @@
+linza 1
+module discount "Правила скидки"
+fn discount(total: int) -> int "Скидка в копейках"
+  requires total >= 0
+  ensures total < 100 or result == total // 10
+  ensures total >= 100 or result == 0
+  step choose "Выбрать тариф"
+    if total >= 100
+      return total // 10
+    else
+      return 0

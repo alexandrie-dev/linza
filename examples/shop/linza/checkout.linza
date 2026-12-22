@@ -1,0 +1,13 @@
+linza 1
+module checkout "Расчёт на кассе"
+entity Order "Заказ"
+  field total: int "Сумма в копейках"
+framework Register "Касса"
+  port quote "Расчёт до оплаты"
+fn payable(total: int, saving: int) -> int "Сколько заплатит покупатель"
+  uses Register.quote
+  requires total >= 0
+  requires saving >= 0
+  requires saving <= total
+  ensures result == total - saving
+  return total - saving
