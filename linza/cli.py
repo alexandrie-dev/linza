@@ -14,6 +14,7 @@ def _options(argv):
     commands = parser.add_subparsers(required=True, dest="command", title="Команды")
     for name, help_text in (
         ("layout", "проверить размещение моделей в проекте"),
+        ("snapshot", "показать или сверить снимок моделей, исходников и spec.md"),
         ("parse", "разобрать синтаксис"),
         ("check", "проверить имена, типы и пути возврата"),
         ("zoom", "раскрыть структуру модели"),
@@ -22,8 +23,10 @@ def _options(argv):
         ("verify", "сверить модель с примерами и при разрешении с кодом"),
     ):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text, description=help_text)
-        command.add_argument("path", type=Path, metavar="DIR" if name == "layout" else "FILE")
-        if name == "zoom":
+        command.add_argument("path", type=Path, metavar="DIR" if name in ("layout", "snapshot") else "FILE")
+        if name == "snapshot":
+            command.add_argument("--check", action="store_true", help="сравнить с DIR/linza.lock без записи")
+        elif name == "zoom":
             command.add_argument("--depth", type=int, default=1, help="0 — модуль, 1 — объявления, далее вложенные строки")
             command.add_argument("--focus", help="имя объявления или объявление.шаг")
         elif name == "trace":
@@ -48,6 +51,15 @@ def main(argv=None):
         if args.command == "layout":
             files = layout(args.path)
             print(f"Размещение проверено. Моделей — {len(files)}")
+            return 0
+        if args.command == "snapshot":
+            from .snapshot import compare, snapshot
+            current = snapshot(args.path)
+            if args.check:
+                compare(args.path, current)
+                print("Файлы из снимка не менялись. Поведение не проверялось.")
+            else:
+                print(current, end="")
             return 0
         check_path(args.path)
         doc = parse_file(args.path)

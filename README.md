@@ -198,7 +198,11 @@ Both versions accept the same event sequences. The shortest one with different r
 
 ## Coding agents
 
-Use the [Linza skill](skills/linza/SKILL.md) to draft a model from a requirement or recover a decision from code. Copy the entire [skill directory](skills/linza/), including its references, into the target project. The CLI runs separately.
+**[Give this installation guide to your agent](INSTALL.md)** in the target project. You can paste the following request.
+
+> Follow https://github.com/alexandrie-dev/linza/blob/main/INSTALL.md to install Linza here. Build models from the current source, check them against the running code where permitted and report uncovered behavior. Preserve the application code.
+
+The installer puts the [skill](skills/linza/SKILL.md), its references and the CLI in one project directory.
 
 | Agent | Project directory |
 | --- | --- |
@@ -206,7 +210,15 @@ Use the [Linza skill](skills/linza/SKILL.md) to draft a model from a requirement
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/linza/` |
 | [GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference) | `.github/skills/linza/` |
 
-After [setting up the skill](docs/skill.md), try this in the Linza repository.
+The [sync contract](skills/linza/references/sync.md) separates byte equality, tested behavior and observed event order. After the first successful review, check for changes from the project root (Codex example).
+
+```sh
+python3 -IB .agents/skills/linza/scripts snapshot . --check
+```
+
+This compares models, linked sources and local specifications with `linza.lock`. It cannot establish that the original model was correct or detect changes to unlisted callers. Repeat the relevant checks when anything changes.
+
+For [manual setup](docs/skill.md), you can also copy the skill and run the CLI separately. Try this in the Linza repository.
 
 > Read `examples/shop/spec.md`. Expand only the discount decision. Show me the smallest order where `>` and `>=` give different results. Point to the contract and the corresponding Python branch. Leave the files unchanged.
 
