@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <strong>Linza is a language for writing and checking the rules behind Python code.</strong>
+  <strong>Linza connects a goal to a plan, then to the decisions in your code.</strong>
 </p>
 
 <p align="center">
@@ -76,6 +76,18 @@ python3 -m unittest -v tests.test_workflow_shop.ShopWorkflow.test_hidden_tariff_
 The test passes when Linza catches the error. The model still passes a static check because both comparisons are legal.
 
 </details>
+
+## Plans
+
+Write a goal, describe what you already have and connect actions to the facts they need and produce. Each action can open into another plan. A plan works without any Python models. Add a `ref` when you want to follow a decision into a checked function.
+
+```sh
+python3 -B -m linza plan examples/plans/shop.plan --depth 0
+python3 -B -m linza plan examples/plans/shop.plan --focus quote --format mermaid
+python3 -B -m linza check examples/plans/shop.plan
+```
+
+[Start with a working plan](docs/plan/README.md) · [Read the design](docs/plan/POSTULATE.md) · [Try a case where success is possible but cannot be guaranteed](examples/plans/proof.states.json)
 
 ## How it works
 

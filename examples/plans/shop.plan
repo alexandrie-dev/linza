@@ -1,0 +1,28 @@
+plan 1
+plan shop "Показать покупателю цену до оплаты"
+fact idea "Есть замысел магазина с поощрением крупных заказов"
+fact rule "Согласованы тариф в копейках и таблица пяти покупок"
+fact price "Скидка и цена совпали с таблицей на всех пяти заказах"
+start idea
+goal price
+action agree "Согласовать порог, округление и цены на границе"
+  need idea
+  give rule
+action quote "Подготовить и проверить расчёт покупки"
+  need rule
+  give price
+  fact rate "Модель и Python скидки прошли сверку"
+  fact cash "Модель и Python кассы прошли сверку"
+  action check_rate "Сверить выбор тарифа с примерами скидки"
+    need rule
+    give rate
+    ref "examples/shop/pricing/linza/discount.linza" discount
+  action check_cash "Сверить вычитание уже известной скидки"
+    need rule
+    give cash
+    ref "examples/shop/linza/checkout.linza" payable
+  action purchase "Проверить оба результата на каждой строке таблицы"
+    need rule
+    need rate
+    need cash
+    give price

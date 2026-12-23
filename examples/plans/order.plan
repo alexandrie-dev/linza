@@ -1,0 +1,19 @@
+plan 1
+plan order "Рассчитать цену одного заказа"
+fact total "Дана целая сумма t ≥ 0 в копейках"
+fact price "Для этого заказа получена цена по тарифу"
+start total
+goal price
+action quote "Назвать цену до оплаты"
+  need total
+  give price
+  fact saving "Для этой же суммы t получена скидка по тарифу"
+  action discount "Вычислить скидку"
+    need total
+    give saving
+    ref "examples/shop/pricing/linza/discount.linza" discount
+  action checkout "Вычесть скидку из исходной суммы"
+    need total
+    need saving
+    give price
+    ref "examples/shop/linza/checkout.linza" payable

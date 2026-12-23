@@ -1,0 +1,9 @@
+plan 1
+plan proof "Согласовать пробный оттиск"
+fact sample "Пробный оттиск передан заказчику"
+fact approved "Заказчик принял этот оттиск"
+start sample
+goal approved
+action ask "Получить одобрение"
+  need sample
+  give approved

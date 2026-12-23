@@ -10,21 +10,33 @@ from .zoom import zoom
 
 
 def _options(argv):
-    parser = argparse.ArgumentParser(prog="python3 -m linza", description="Работа с моделями Linza 1")
+    parser = argparse.ArgumentParser(prog="python3 -m linza", description="Модели Linza 1 и планы plan 1")
     commands = parser.add_subparsers(required=True, dest="command", title="Команды")
     for name, help_text in (
         ("layout", "проверить размещение моделей в проекте"),
         ("snapshot", "показать или сверить снимок моделей, исходников и spec.md"),
+        ("plan", "построить и показать план достижения цели"),
         ("parse", "разобрать синтаксис"),
-        ("check", "проверить имена, типы и пути возврата"),
+        ("check", "проверить модель кода или достижимость и раскрытия плана"),
         ("zoom", "раскрыть структуру модели"),
         ("generate", "показать код Python"),
         ("trace", "проверить порядок событий сценария flow"),
         ("verify", "сверить модель с примерами и при разрешении с кодом"),
     ):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text, description=help_text)
-        command.add_argument("path", type=Path, metavar="DIR" if name in ("layout", "snapshot") else "FILE")
-        if name == "snapshot":
+        metavar = {"layout": "DIR", "snapshot": "DIR", "plan": "FILE|DIR"}.get(name, "FILE")
+        command.add_argument("path", type=Path, metavar=metavar)
+        if name in ("plan", "check", "zoom"):
+            command.add_argument("--root", type=Path, help="корень проекта для ref в плане")
+        if name in ("plan", "zoom"):
+            command.add_argument("--format", choices=("text", "json", "mermaid"), default="text",
+                                 help="представление плана")
+            command.add_argument("--evidence", type=Path, help="JSON со свидетельствами для этой редакции плана")
+        if name == "plan":
+            command.add_argument("--states", type=Path, help="явный граф состояний и исходов действий в JSON")
+            command.add_argument("--depth", type=int, help="глубина раскрытия, по умолчанию весь план")
+            command.add_argument("--focus", help="раскрыть только ветвь выбранного узла")
+        elif name == "snapshot":
             command.add_argument("--check", action="store_true", help="сравнить с DIR/linza.lock без записи")
         elif name == "zoom":
             command.add_argument("--depth", type=int, default=1, help="0 — модуль, 1 — объявления, далее вложенные строки")
@@ -40,7 +52,7 @@ def _options(argv):
             command.add_argument("--timeout", type=float, help="секунды на один вызов Python, по умолчанию без ограничения")
             command.add_argument("--allow-exec", action="store_true", help="разрешить исполнение доверенного кода проекта")
     args = parser.parse_args(argv)
-    if getattr(args, "depth", 0) < 0:
+    if (getattr(args, "depth", 0) or 0) < 0:
         parser.error("глубина должна быть неотрицательной")
     return args
 
@@ -61,6 +73,11 @@ def main(argv=None):
             else:
                 print(current, end="")
             return 0
+        if args.command == "plan" or (args.path.suffix == ".plan" and args.command in ("parse", "check", "zoom")):
+            from .plan_cli import run
+            return run(args)
+        if getattr(args, "format", "text") != "text" or getattr(args, "evidence", None) or getattr(args, "root", None):
+            raise LinzaError(args.path, 1, "параметры плана требуют файл .plan")
         check_path(args.path)
         doc = parse_file(args.path)
         if args.command == "zoom":

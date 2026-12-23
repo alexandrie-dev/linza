@@ -60,7 +60,7 @@ class _Expression:
         return left
 
 
-class _Parser:
+class _Reader:
     def __init__(self, text, path):
         self.path = Path(path)
         self.rows = []
@@ -113,6 +113,8 @@ class _Parser:
         name, raw = self.match(rf"({NAME}) +(.+)", 'имя "описание"')
         return Node(self.kind, self.line, name, self.description(raw))
 
+
+class _Parser(_Reader):
     def expression(self, source):
         parser = _Expression(source, self.error)
         expr = parser.read()
@@ -231,11 +233,15 @@ def parse(text, path=Path("<input>")):
         raise parser.error("слишком глубокая вложенность") from None
 
 
-def parse_file(path):
+def read_text(path):
     path = Path(path)
     try:
-        return parse(path.read_bytes().decode("utf-8"), path)
+        return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as exc:
         raise LinzaError(path, exc.object[:exc.start].count(b"\n") + 1, "ожидается UTF-8") from None
     except OSError as exc:
         raise LinzaError(path, 1, f"невозможно прочитать файл ({exc.strerror})") from None
+
+
+def parse_file(path):
+    return parse(read_text(path), path)

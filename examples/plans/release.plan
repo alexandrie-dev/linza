@@ -1,0 +1,22 @@
+plan 1
+plan release "Создать расчёт до оплаты"
+fact idea "Есть замысел кассы"
+fact rule "Согласовано правило скидки"
+fact cases "Из правила получены пять эталонных ответов"
+fact build "Собрана версия расчёта"
+fact ready "Версия прошла приёмку по пяти покупкам"
+start idea
+goal ready
+action agree "Согласовать правило"
+  need idea
+  give rule
+action prepare "Задать эталон"
+  need rule
+  give cases
+action implement "Собрать расчёт"
+  need rule
+  give build
+action accept "Провести приёмку"
+  need cases
+  need build
+  give ready

@@ -1,0 +1,11 @@
+{
+  "start": "Ожидание",
+  "states": {
+    "Ожидание": {
+      "facts": ["sample"],
+      "post": {"ask": ["Согласие", "Отказ"]}
+    },
+    "Согласие": {"facts": ["sample", "approved"], "post": {}},
+    "Отказ": {"facts": ["sample"], "post": {}}
+  }
+}
