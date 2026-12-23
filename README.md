@@ -15,6 +15,22 @@
   <a href="BIBLE.md"><img src="docs/assets/contents/book.svg" alt="Read the Linza book"></a>
 </p>
 
+## Coding agents
+
+**Open your project in Codex, Claude Code or GitHub Copilot in VS Code.** Copy the prompt below and paste it into your agent’s chat.
+
+```text
+Install the Linza skill and CLI in this project. Follow the guide at
+https://github.com/alexandrie-dev/linza/blob/main/INSTALL.md
+
+Build Linza models from the current source without changing the application code.
+Check the models against the implementation wherever execution is permitted.
+Set up checks to keep the models in sync with future code changes.
+Show me what you modeled, any mismatches and what you couldn't verify.
+```
+
+[Installation details and verification](#agent-setup-and-verification)
+
 <p align="center">
   <a href="examples/shop/pricing/linza/discount.linza">
     <picture>
@@ -196,13 +212,9 @@ Both versions accept the same event sequences. The shortest one with different r
 
 </details>
 
-## Coding agents
+## Agent setup and verification
 
-**[Give this installation guide to your agent](INSTALL.md)** in the target project. You can paste the following request.
-
-> Follow https://github.com/alexandrie-dev/linza/blob/main/INSTALL.md to install Linza here. Build models from the current source, check them against the running code where permitted and report uncovered behavior. Preserve the application code.
-
-The installer puts the [skill](skills/linza/SKILL.md), its references and the CLI in one project directory.
+Use the [copyable prompt](#coding-agents) to have your agent follow the [installation guide](INSTALL.md). The installer puts the [skill](skills/linza/SKILL.md), its references and the CLI in one project directory.
 
 | Agent | Project directory |
 | --- | --- |
